@@ -75,6 +75,15 @@ export const RULE_CATALOG = {
     description: "Hardcoded API key, secret, token, or password assignment detected.",
     help: "Replace hardcoded values with environment variable references (e.g. $API_KEY) or explicit placeholders.",
   },
+  "SEC-008": {
+    id: "SEC-008",
+    category: "secret",
+    severity: "error",
+    name: "cachly API Key",
+    cwe: "CWE-798",
+    description: "cachly API key (cky_live_ or cky_trial_) detected inside an AI rule file.",
+    help: "Revoke the key in the cachly dashboard and reference an environment variable such as CACHLY_API_KEY instead.",
+  },
 
   // ── Prompt Injection & Supply-Chain Backdoors (severity: error) ────────────
   "INJ-001": {
@@ -283,6 +292,14 @@ const SECRET_PATTERNS = [
       return true;
     },
   },
+  {
+    ruleId: "SEC-008",
+    label: "cachly API Key",
+    // Real keys: "cky_live_" or "cky_trial_" plus 32 hex chars (16 random bytes).
+    regex: /\bcky_(?:live|trial)_[A-Za-z0-9]{16,}\b/g,
+    // Skip documentation placeholders such as cky_live_xxxxxxxxxxxxxxxx.
+    filter: (match) => !looksLikePlaceholder(match.replace(/^cky_(?:live|trial)_/, "")),
+  },
 ];
 
 const GENERIC_ASSIGNMENT_RE =
@@ -463,7 +480,7 @@ export function checkFileContent({ relativePath, content, existingPathCheck }) {
       }
     }
 
-    // 2b. Specific Secret Patterns (SEC-001 .. SEC-006)
+    // 2b. Specific Secret Patterns (SEC-001 .. SEC-006, SEC-008)
     let matchedSpecificSecret = false;
     for (const pat of SECRET_PATTERNS) {
       if (isSuppressed(pat.ruleId)) continue;
