@@ -177,7 +177,7 @@ The checks are pattern matches. They miss secrets and injections that do not mat
 
 ## Why we built this
 
-We maintain [cachly](https://cachly.dev) — EU-hosted shared team memory for Claude Code, Cursor, Copilot, JetBrains and Obsidian; by default no language model reads your lessons — and [engineering-memory-bench](https://github.com/cachly-dev/engineering-memory-bench) (Apache-2.0). While building secret redaction and prompt-injection guards for shared team lessons, we realized teams also need an offline scanner for static rule files already sitting in Git.
+We maintain [cachly](https://cachly.dev), EU-hosted shared team memory for Claude Code, Cursor, Copilot, JetBrains and Obsidian. By default, no generative AI model reads or rewrites your lessons. A small ranking model in the EU only scores them. We also maintain [engineering-memory-bench](https://github.com/cachly-dev/engineering-memory-bench) (Apache-2.0). While building secret redaction and prompt-injection guards for shared team lessons, we realized teams also need an offline scanner for static rule files already sitting in Git.
 
 ## License
 
