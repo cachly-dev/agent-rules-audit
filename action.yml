@@ -1,0 +1,59 @@
+name: "Audit AI Coding Rules"
+description: "Local zero-network security & hygiene scanner for CLAUDE.md, .cursorrules, AGENTS.md, SKILL.md, and Copilot instructions (with SARIF output for GitHub Code Scanning)."
+author: "cachly-dev"
+
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  path:
+    description: "Repository path to scan"
+    required: false
+    default: "."
+  strict:
+    description: "Fail the workflow on warnings as well as errors"
+    required: false
+    default: "false"
+  sarif-file:
+    description: "Optional file path to write SARIF 2.1.0 results for GitHub Code Scanning"
+    required: false
+    default: ""
+  include:
+    description: "Optional extra file path or basename to scan"
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run @cachly-dev/audit-rules
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_INCLUDE: ${{ inputs.include }}
+      run: |
+        ARGS=("$INPUT_PATH")
+        if [ "$INPUT_STRICT" = "true" ]; then
+          ARGS+=("--strict")
+        fi
+        if [ -n "$INPUT_INCLUDE" ]; then
+          ARGS+=("--include" "$INPUT_INCLUDE")
+        fi
+
+        if [ -n "$INPUT_SARIF_FILE" ]; then
+          set +e
+          node "${{ github.action_path }}/bin/audit-rules.mjs" "${ARGS[@]}" --sarif > "$INPUT_SARIF_FILE"
+          SARIF_EXIT=$?
+          set -e
+        fi
+
+        set +e
+        node "${{ github.action_path }}/bin/audit-rules.mjs" "${ARGS[@]}" --markdown >> "$GITHUB_STEP_SUMMARY"
+        node "${{ github.action_path }}/bin/audit-rules.mjs" "${ARGS[@]}"
+        EXIT_CODE=$?
+        set -e
+
+        exit "$EXIT_CODE"

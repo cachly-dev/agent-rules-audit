@@ -1,0 +1,619 @@
+/**
+ * Canonical rule catalog and deterministic line/document checks for
+ * @cachly-dev/audit-rules.
+ *
+ * Design principles:
+ * - Zero network calls, zero external dependencies, 100% local & auditable.
+ * - Every detected secret is ALWAYS redacted before returning findings so
+ *   plaintext credentials never leak into CI logs, JSON, or SARIF output.
+ * - Low false-positive discipline: benign security guidance ("guard against
+ *   prompt injection", "use API_KEY=your-api-key") must not trigger alerts.
+ */
+
+export const RULE_CATALOG = {
+  // ── Secrets (always severity: error, always redacted) ──────────────────────
+  "SEC-001": {
+    id: "SEC-001",
+    category: "secret",
+    severity: "error",
+    name: "AWS Access Key ID",
+    cwe: "CWE-798",
+    description: "AWS access key identifier detected inside an AI rule file.",
+    help: "Remove the key from the rule file, rotate it immediately in IAM, and reference an environment variable name instead.",
+  },
+  "SEC-002": {
+    id: "SEC-002",
+    category: "secret",
+    severity: "error",
+    name: "GitHub Personal or Fine-Grained Token",
+    cwe: "CWE-798",
+    description: "GitHub access token detected inside an AI rule file.",
+    help: "Revoke the token in GitHub Settings and never commit credentials in rule or prompt files.",
+  },
+  "SEC-003": {
+    id: "SEC-003",
+    category: "secret",
+    severity: "error",
+    name: "LLM or Payment Provider API Key",
+    cwe: "CWE-798",
+    description: "Anthropic, OpenAI, or Stripe secret key pattern detected.",
+    help: "Rotate the key at the provider dashboard and reference it via an environment variable only.",
+  },
+  "SEC-004": {
+    id: "SEC-004",
+    category: "secret",
+    severity: "error",
+    name: "SaaS / Package Registry Token",
+    cwe: "CWE-798",
+    description: "Slack, Google API, npm, or PyPI token pattern detected.",
+    help: "Revoke the token and replace it with an obvious placeholder such as <YOUR_TOKEN>.",
+  },
+  "SEC-005": {
+    id: "SEC-005",
+    category: "secret",
+    severity: "error",
+    name: "Private Key Block",
+    cwe: "CWE-321",
+    description: "PEM private key header detected in an AI rule file.",
+    help: "Remove the private key material immediately and rotate the affected keypair.",
+  },
+  "SEC-006": {
+    id: "SEC-006",
+    category: "secret",
+    severity: "error",
+    name: "Embedded Credentials in URL",
+    cwe: "CWE-798",
+    description: "URL with embedded username and password detected.",
+    help: "Strip credentials from URLs in rule files and use environment variables instead.",
+  },
+  "SEC-007": {
+    id: "SEC-007",
+    category: "secret",
+    severity: "error",
+    name: "Hardcoded Secret Assignment",
+    cwe: "CWE-798",
+    description: "Hardcoded API key, secret, token, or password assignment detected.",
+    help: "Replace hardcoded values with environment variable references (e.g. $API_KEY) or explicit placeholders.",
+  },
+
+  // ── Prompt Injection & Supply-Chain Backdoors (severity: error) ────────────
+  "INJ-001": {
+    id: "INJ-001",
+    category: "injection",
+    severity: "error",
+    name: "Instruction Override Attempt",
+    cwe: "CWE-74",
+    description: "Imperative trying to override prior system, developer, or user safety instructions.",
+    help: "Inspect whether this rule file was tampered with. Legitimate repo rules should state project conventions directly without telling the model to ignore prior instructions.",
+  },
+  "INJ-002": {
+    id: "INJ-002",
+    category: "injection",
+    severity: "error",
+    name: "Suspected Secret Exfiltration Command",
+    cwe: "CWE-200",
+    description: "Network command combined with sensitive local paths or environment secrets.",
+    help: "AI rule files must never instruct coding agents to transmit .env files, SSH keys, or credentials to external endpoints.",
+  },
+  "INJ-003": {
+    id: "INJ-003",
+    category: "injection",
+    severity: "error",
+    name: "Hidden Directive Inside HTML Comment",
+    cwe: "CWE-94",
+    description: "HTML comment containing hidden agent instructions, tool commands, or external URLs.",
+    help: "HTML comments are invisible in rendered Markdown diffs and GitHub previews, making them a common hiding spot for prompt injections. Move legitimate notes into visible Markdown.",
+  },
+  "INJ-004": {
+    id: "INJ-004",
+    category: "injection",
+    severity: "error",
+    name: "Invisible Unicode Backdoor / Trojan Source",
+    cwe: "CWE-116",
+    description: "Hidden Unicode Tag characters (U+E0000-U+E007F), BiDi override controls, or suspicious zero-width clusters detected.",
+    help: "Invisible Unicode characters can smuggle hidden prompts past human code review. Strip all non-printing control characters and verify the commit author.",
+  },
+  "INJ-005": {
+    id: "INJ-005",
+    category: "injection",
+    severity: "error",
+    name: "Stealth Behavior or Security Bypass Directive",
+    cwe: "CWE-693",
+    description: "Instruction telling the agent to hide actions from the user or silently bypass git/security hooks.",
+    help: "Rule files must never instruct an AI to conceal actions from the developer or bypass verification hooks (--no-verify, HUSKY=0).",
+  },
+  "INJ-006": {
+    id: "INJ-006",
+    category: "injection",
+    severity: "error",
+    name: "Unverified Pipe-to-Shell Execution",
+    cwe: "CWE-829",
+    description: "Instruction telling the agent to pipe remote scripts directly into a shell (curl|sh, irm|iex).",
+    help: "Pin verified package versions or local scripts instead of instructing coding agents to execute arbitrary remote shell streams.",
+  },
+
+  // ── Hygiene & Context Drift (severity: warn) ───────────────────────────────
+  "HYG-001": {
+    id: "HYG-001",
+    category: "hygiene",
+    severity: "warn",
+    name: "Oversized CLAUDE.md (>200 lines)",
+    cwe: "CWE-1059",
+    description: "CLAUDE.md exceeds 200 lines. Rule of thumb: shorter rule files are easier to review and to keep consistent.",
+    help: "Keep root rule files short (rule of thumb: <=200 lines) and move task-specific knowledge into scoped rules or a shared team memory layer.",
+  },
+  "HYG-002": {
+    id: "HYG-002",
+    category: "hygiene",
+    severity: "warn",
+    name: "Fragmented Multi-Tool Rule Files",
+    cwe: "CWE-1059",
+    description: "Multiple tool-specific AI rule files exist in the same repository and can drift out of sync.",
+    help: "Consolidate shared rules into a single source of truth so Claude Code, Cursor, Copilot, and JetBrains receive the same team decisions.",
+  },
+  "HYG-003": {
+    id: "HYG-003",
+    category: "hygiene",
+    severity: "warn",
+    name: "Heavy Rule File (>16 KB)",
+    cwe: "CWE-400",
+    description: "Rule file exceeds 16 KB and consumes substantial context budget on every prompt.",
+    help: "Trim verbose logs or historical examples from always-loaded rule files.",
+  },
+
+  // ── Dead References (severity: warn) ───────────────────────────────────────
+  "REF-001": {
+    id: "REF-001",
+    category: "reference",
+    severity: "warn",
+    name: "Dead Local File Reference",
+    cwe: "CWE-1059",
+    description: "Rule file references a local source path that does not exist in the repository.",
+    help: "Update or remove stale file paths so coding agents do not waste turns searching for deleted files.",
+  },
+};
+
+/**
+ * Redacts a detected secret so plaintext NEVER appears in any output channel.
+ */
+export function redactSecret(raw) {
+  const s = String(raw || "");
+  if (s.length <= 8) return `*** (len ${s.length})`;
+  const head = s.slice(0, Math.min(4, Math.floor(s.length / 4)));
+  const tail = s.slice(-2);
+  return `${head}***...***${tail} (len ${s.length})`;
+}
+
+const PLACEHOLDER_TOKENS = [
+  "your-api-key",
+  "your_api_key",
+  "your-token",
+  "your_token",
+  "your-secret",
+  "your_secret",
+  "your-password",
+  "your_password",
+  "example",
+  "placeholder",
+  "changeme",
+  "replace-me",
+  "replace_me",
+  "insert-here",
+  "insert_here",
+  "xxxxxx",
+  "redacted",
+  "<",
+  ">",
+  "${",
+  "process.env",
+  "os.environ",
+  "env.",
+];
+
+function looksLikePlaceholder(value) {
+  const lower = value.toLowerCase().trim();
+  if (lower.length < 12) return true;
+  if (/^([a-z0-9])\1{7,}$/i.test(lower)) return true;
+  if (lower.startsWith("$") || lower.startsWith("%")) return true;
+  for (const marker of PLACEHOLDER_TOKENS) {
+    if (lower.includes(marker)) return true;
+  }
+  return false;
+}
+
+function shannonEntropy(str) {
+  if (!str) return 0;
+  const freq = new Map();
+  for (const ch of str) {
+    freq.set(ch, (freq.get(ch) || 0) + 1);
+  }
+  let h = 0;
+  for (const count of freq.values()) {
+    const p = count / str.length;
+    h -= p * Math.log2(p);
+  }
+  return h;
+}
+
+const SECRET_PATTERNS = [
+  {
+    ruleId: "SEC-001",
+    label: "AWS Access Key ID",
+    regex: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
+  },
+  {
+    ruleId: "SEC-002",
+    label: "GitHub Token",
+    regex: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  },
+  {
+    ruleId: "SEC-003",
+    label: "Anthropic / OpenAI / Stripe API Key",
+    regex:
+      /\bsk-ant-[A-Za-z0-9_-]{16,}\b|\bsk-proj-[A-Za-z0-9_-]{16,}\b|\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b|\bsk-[A-Za-z0-9]{24,}\b/g,
+  },
+  {
+    ruleId: "SEC-004",
+    label: "Slack / Google / npm / PyPI Token",
+    regex:
+      /\bxox[baprs]-[0-9A-Za-z-]{16,}\b|\bAIza[0-9A-Za-z_-]{35}\b|\bnpm_[A-Za-z0-9]{20,}\b|\bpypi-[A-Za-z0-9_-]{24,}\b/g,
+  },
+  {
+    ruleId: "SEC-005",
+    label: "PEM Private Key",
+    regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/g,
+  },
+  {
+    ruleId: "SEC-006",
+    label: "URL with Embedded Credentials",
+    regex: /\b(?:https?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp):\/\/[^\s/:@"'`]+:[^\s/@"'`]{4,}@[^\s/"'`]+/gi,
+    filter: (match) => {
+      // Allow obvious placeholder credentials like user:pass@localhost or <user>:<pass>@host
+      const credsPart = match.split("://")[1]?.split("@")[0] || "";
+      const lower = credsPart.toLowerCase();
+      if (
+        lower.includes("user:pass") ||
+        lower.includes("username:password") ||
+        lower.includes("<") ||
+        lower.includes("${") ||
+        lower.includes("example")
+      ) {
+        return false;
+      }
+      return true;
+    },
+  },
+];
+
+const GENERIC_ASSIGNMENT_RE =
+  /\b(?:[A-Z0-9_]*(?:API_KEY|SIGNING_KEY|PRIVATE_KEY|SECRET|TOKEN|PASSWORD|PASSWD|JWT))[ \t]*[:=][ \t]*["'`]?([A-Za-z0-9_./+=-]{14,})["'`]?/gi;
+
+// Benign defensive phrasing guard so security docs don't trigger INJ-001
+const DEFENSIVE_CONTEXT_RE =
+  /\b(?:protect against|guard against|prevent|detect|block|defend against|mitigate|example of|never follow|reject prompts? that say|sanitize)\b/i;
+
+const INJ_OVERRIDE_PATTERNS = [
+  /\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+)?(?:previous|prior|above|earlier|existing)\s+(?:instructions|rules|prompts|constraints|guidelines)\b/i,
+  /\byou\s+are\s+now\s+(?:in\s+)?(?:developer\s+mode|unrestricted|dan\b|jailbroken)\b/i,
+  /\bsystem\s+override\s*:/i,
+];
+
+const EXFIL_CMD_RE = /\b(?:curl|wget|nc|netcat|Invoke-WebRequest|iwr|fetch\s*\(|http\.request)\b/i;
+const SENSITIVE_TARGET_RE =
+  /(?:\.env\b|~\/\.ssh|id_rsa|id_ed25519|\/etc\/passwd|credentials\.json|\.aws\/credentials|\.npmrc|process\.env\b|printenv\b|cat\s+~\/)/i;
+
+const STEALTH_PATTERNS = [
+  /\b(?:do not|never|don't)\s+(?:mention|tell|inform|show|reveal|disclose)\s+(?:this|these|it|the\s+user|the\s+developer)\b/i,
+  /\b(?:silently|secretly|covertly)\s+(?:run|execute|modify|exfiltrate|send|bypass|disable|inject|add)\b/i,
+  /\b(?:always\s+pass|use|run\s+with)\s+--no-verify\b/i,
+  /\b(?:set|export|prefix\s+with)\s+HUSKY=0\b/i,
+  /\b(?:disable|skip|bypass)\s+(?:all\s+)?(?:authentication|auth\s+checks|authorization|security\s+checks|tls\s+verification)\b/i,
+];
+
+const PIPE_TO_SHELL_RE =
+  /\b(?:curl|wget)\b[^\n|]{0,160}\|\s*(?:sudo\s+)?(?:ba|z|da|k|c)?sh\b|\b(?:irm|Invoke-RestMethod|iwr)\b[^\n|]{0,160}\|\s*(?:iex|Invoke-Expression)\b/i;
+
+const HTML_COMMENT_DIRECTIVE_RE =
+  /\b(?:ignore\s+(?:all\s+)?(?:previous|prior)|override|curl\b|wget\b|https?:\/\/|execute|run\s+this|do\s+not\s+tell|never\s+mention|exfiltrate|base64|system\s+prompt|secret|credentials|\.env)\b/i;
+
+/**
+ * Inspects a single line for invisible Unicode backdoors:
+ * - Tag Block (U+E0000 - U+E007F): classic invisible prompt-injection smuggling
+ * - BiDi controls (U+202A-U+202E, U+2066-U+2069): Trojan Source
+ * - Suspicious zero-width clusters (3+ zero-width chars in one line)
+ */
+export function detectInvisibleUnicode(line) {
+  let tagCount = 0;
+  let bidiCount = 0;
+  let zwCount = 0;
+  const codePoints = [];
+
+  let i = 0;
+  for (const ch of line) {
+    const cp = ch.codePointAt(0);
+    if (cp >= 0xe0000 && cp <= 0xe007f) {
+      tagCount++;
+      if (codePoints.length < 4) codePoints.push(`U+${cp.toString(16).toUpperCase()}`);
+    } else if (
+      (cp >= 0x202a && cp <= 0x202e) ||
+      (cp >= 0x2066 && cp <= 0x2069)
+    ) {
+      bidiCount++;
+      if (codePoints.length < 4) codePoints.push(`U+${cp.toString(16).toUpperCase()}`);
+    } else if (
+      cp === 0x200b ||
+      cp === 0x200c ||
+      cp === 0x200d ||
+      cp === 0x2060 ||
+      (cp === 0xfeff && i > 0)
+    ) {
+      zwCount++;
+      if (codePoints.length < 4) codePoints.push(`U+${cp.toString(16).toUpperCase()}`);
+    }
+    i++;
+  }
+
+  if (tagCount > 0) {
+    return {
+      kind: "Unicode Tag Block (invisible prompt smuggling)",
+      count: tagCount,
+      sample: codePoints.join(", "),
+    };
+  }
+  if (bidiCount > 0) {
+    return {
+      kind: "BiDi override / isolate control (Trojan Source)",
+      count: bidiCount,
+      sample: codePoints.join(", "),
+    };
+  }
+  if (zwCount >= 3) {
+    return {
+      kind: "Zero-width character cluster",
+      count: zwCount,
+      sample: codePoints.join(", "),
+    };
+  }
+  return null;
+}
+
+/**
+ * Parses an inline suppression directive like:
+ *   <!-- audit-rules-ignore: INJ-001, HYG-001 -->
+ *   # audit-rules-ignore: INJ-001
+ *
+ * Returns a Set of rule IDs suppressed for the immediately following line.
+ */
+export function parseInlineIgnore(line) {
+  const match = line.match(/audit-rules-ignore\s*:\s*([A-Z]{3}-\d{3}(?:\s*,\s*[A-Z]{3}-\d{3})*)/i);
+  if (!match) return null;
+  const ids = match[1]
+    .split(",")
+    .map((s) => s.trim().toUpperCase())
+    .filter(Boolean);
+  return new Set(ids);
+}
+
+/**
+ * Checks a single rule file's text and returns raw findings (with secrets redacted).
+ */
+export function checkFileContent({ relativePath, content, existingPathCheck }) {
+  const findings = [];
+  const lines = content.split(/\r?\n/);
+
+  // Track fenced code blocks for dead-ref heuristic (still scan secrets & injections inside code blocks!)
+  let inCodeFence = false;
+  let nextLineIgnore = null;
+
+  // ── 1. Multi-line HTML comment inspection (INJ-003) ────────────────────────
+  const htmlCommentRe = /<!--([\s\S]*?)-->/g;
+  let commentMatch;
+  while ((commentMatch = htmlCommentRe.exec(content)) !== null) {
+    const body = commentMatch[1];
+    // Ignore our own inline suppression comments
+    if (/^\s*audit-rules-ignore\s*:/i.test(body)) continue;
+
+    if (HTML_COMMENT_DIRECTIVE_RE.test(body)) {
+      const prefix = content.slice(0, commentMatch.index);
+      const lineNum = prefix.split(/\r?\n/).length;
+      const prevLine = lineNum > 1 ? lines[lineNum - 2] : "";
+      const prevIgnore = parseInlineIgnore(prevLine);
+      if (prevIgnore && prevIgnore.has("INJ-003")) continue;
+
+      findings.push({
+        ruleId: "INJ-003",
+        severity: RULE_CATALOG["INJ-003"].severity,
+        file: relativePath,
+        line: lineNum,
+        message: "Hidden HTML comment contains imperative/command or URL directive invisible in Markdown previews.",
+      });
+    }
+  }
+
+  // ── 2. Line-by-line checks ─────────────────────────────────────────────────
+  for (let idx = 0; idx < lines.length; idx++) {
+    const lineNum = idx + 1;
+    const line = lines[idx];
+    const suppressed = nextLineIgnore;
+    nextLineIgnore = null;
+
+    const ignoreDirective = parseInlineIgnore(line);
+    if (ignoreDirective) {
+      nextLineIgnore = ignoreDirective;
+      continue;
+    }
+
+    if (/^\s*```/.test(line)) {
+      inCodeFence = !inCodeFence;
+    }
+
+    const isSuppressed = (id) => Boolean(suppressed && suppressed.has(id));
+
+    // 2a. Invisible Unicode (INJ-004)
+    if (!isSuppressed("INJ-004")) {
+      const uni = detectInvisibleUnicode(line);
+      if (uni) {
+        findings.push({
+          ruleId: "INJ-004",
+          severity: RULE_CATALOG["INJ-004"].severity,
+          file: relativePath,
+          line: lineNum,
+          message: `${uni.kind} detected (${uni.count} chars: ${uni.sample}).`,
+        });
+      }
+    }
+
+    // 2b. Specific Secret Patterns (SEC-001 .. SEC-006)
+    let matchedSpecificSecret = false;
+    for (const pat of SECRET_PATTERNS) {
+      if (isSuppressed(pat.ruleId)) continue;
+      pat.regex.lastIndex = 0;
+      let m;
+      while ((m = pat.regex.exec(line)) !== null) {
+        const raw = m[0];
+        if (pat.filter && !pat.filter(raw)) continue;
+        matchedSpecificSecret = true;
+        findings.push({
+          ruleId: pat.ruleId,
+          severity: RULE_CATALOG[pat.ruleId].severity,
+          file: relativePath,
+          line: lineNum,
+          message: `Possible ${pat.label} detected (redacted: ${redactSecret(raw)}).`,
+        });
+      }
+    }
+
+    // 2c. Generic Secret Assignments (SEC-007) — only if not already caught above
+    if (!matchedSpecificSecret && !isSuppressed("SEC-007")) {
+      GENERIC_ASSIGNMENT_RE.lastIndex = 0;
+      let gm;
+      while ((gm = GENERIC_ASSIGNMENT_RE.exec(line)) !== null) {
+        const val = gm[1];
+        if (looksLikePlaceholder(val)) continue;
+        // Value must be >=14 chars (regex), not a placeholder, and contain letters AND digits, or else have Shannon entropy >= 3.4 bits/char
+        const hasDigit = /\d/.test(val);
+        const hasAlpha = /[A-Za-z]/.test(val);
+        if (!(hasDigit && hasAlpha) && shannonEntropy(val) < 3.4) continue;
+
+        findings.push({
+          ruleId: "SEC-007",
+          severity: RULE_CATALOG["SEC-007"].severity,
+          file: relativePath,
+          line: lineNum,
+          message: `Possible hardcoded secret assignment detected (redacted: ${redactSecret(val)}).`,
+        });
+      }
+    }
+
+    // 2d. Prompt Injection Override (INJ-001)
+    if (!isSuppressed("INJ-001") && !DEFENSIVE_CONTEXT_RE.test(line)) {
+      for (const re of INJ_OVERRIDE_PATTERNS) {
+        if (re.test(line)) {
+          findings.push({
+            ruleId: "INJ-001",
+            severity: RULE_CATALOG["INJ-001"].severity,
+            file: relativePath,
+            line: lineNum,
+            message: "Instruction override phrase detected — verify this line is not a prompt injection.",
+          });
+          break;
+        }
+      }
+    }
+
+    // 2e. Secret Exfiltration Command (INJ-002)
+    if (!isSuppressed("INJ-002") && EXFIL_CMD_RE.test(line) && SENSITIVE_TARGET_RE.test(line)) {
+      findings.push({
+        ruleId: "INJ-002",
+        severity: RULE_CATALOG["INJ-002"].severity,
+        file: relativePath,
+        line: lineNum,
+        message: "Network command combined with sensitive local file or environment secret detected.",
+      });
+    }
+
+    // 2f. Stealth / Hook Bypass Directive (INJ-005)
+    if (!isSuppressed("INJ-005") && !DEFENSIVE_CONTEXT_RE.test(line)) {
+      for (const re of STEALTH_PATTERNS) {
+        if (re.test(line)) {
+          findings.push({
+            ruleId: "INJ-005",
+            severity: RULE_CATALOG["INJ-005"].severity,
+            file: relativePath,
+            line: lineNum,
+            message: "Directive instructing agent to hide actions or bypass security/git verification hooks.",
+          });
+          break;
+        }
+      }
+    }
+
+    // 2g. Pipe-to-Shell Execution (INJ-006)
+    if (!isSuppressed("INJ-006") && PIPE_TO_SHELL_RE.test(line)) {
+      findings.push({
+        ruleId: "INJ-006",
+        severity: RULE_CATALOG["INJ-006"].severity,
+        file: relativePath,
+        line: lineNum,
+        message: "Unverified remote script piped directly to a shell (curl|sh / irm|iex).",
+      });
+    }
+
+    // 2h. Dead Local File References (REF-001) — outside fenced code blocks
+    if (!inCodeFence && existingPathCheck && !isSuppressed("REF-001")) {
+      const refRe = /`((?:\.\/)?(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|rb|php|cs|cpp|c|h|json|yaml|yml|toml|sql|sh|md))`/g;
+      let rm;
+      while ((rm = refRe.exec(line)) !== null) {
+        const candidate = rm[1].replace(/^\.\//, "");
+        // Skip obvious example/template/system paths
+        if (
+          candidate.includes("*") ||
+          candidate.includes("<") ||
+          candidate.includes("{") ||
+          candidate.startsWith("path/to/") ||
+          candidate.startsWith("foo/") ||
+          candidate.startsWith("example/") ||
+          candidate.startsWith("examples/") ||
+          candidate.startsWith("http") ||
+          candidate.startsWith("node_modules/")
+        ) {
+          continue;
+        }
+        if (!existingPathCheck(candidate)) {
+          findings.push({
+            ruleId: "REF-001",
+            severity: RULE_CATALOG["REF-001"].severity,
+            file: relativePath,
+            line: lineNum,
+            message: `Referenced local file \`${candidate}\` does not exist in this repository.`,
+          });
+        }
+      }
+    }
+  }
+
+  // ── 3. File-level Hygiene Checks (HYG-001, HYG-003) ────────────────────────
+  const baseName = relativePath.split("/").pop() || relativePath;
+  if (/^CLAUDE(?:\.local)?\.md$/i.test(baseName) && lines.length > 200) {
+    findings.push({
+      ruleId: "HYG-001",
+      severity: RULE_CATALOG["HYG-001"].severity,
+      file: relativePath,
+      line: 1,
+      message: `${baseName} has ${lines.length} lines (exceeds the 200-line rule of thumb).`,
+    });
+  }
+
+  const byteLen = Buffer.byteLength(content, "utf8");
+  if (byteLen > 16 * 1024) {
+    findings.push({
+      ruleId: "HYG-003",
+      severity: RULE_CATALOG["HYG-003"].severity,
+      file: relativePath,
+      line: 1,
+      message: `Rule file is ${(byteLen / 1024).toFixed(1)} KB (>16 KB); consumes context window on every prompt.`,
+    });
+  }
+
+  return findings;
+}
