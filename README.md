@@ -1,6 +1,14 @@
-# `@cachly-dev/audit-rules`
+# audit-rules
 
-**Local, zero-network security & hygiene scanner for AI coding rule files** (`CLAUDE.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `AGENTS.md`, `SKILL.md`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`).
+**Scan your AI rule files for leaked secrets and hidden prompt injection. Offline, no network calls.**
+
+[![npm](https://img.shields.io/npm/v/@cachly-dev/audit-rules)](https://www.npmjs.com/package/@cachly-dev/audit-rules)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-yellow)](./LICENSE)
+
+Checks `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `SKILL.md`, `.github/copilot-instructions.md`, `.windsurfrules` and `.clinerules`. Output: terminal summary, JSON, Markdown table for pull requests, or SARIF 2.1.0 for the GitHub Security tab. Made by [cachly](https://cachly.dev/?utm_source=github&utm_medium=repo&utm_campaign=agent-rules-audit).
+
+    npx @cachly-dev/audit-rules .
+    npx @cachly-dev/audit-rules --demo
 
 AI coding agents load repo rule files straight into their system/developer prompt on every turn. One leaked token, one hidden HTML comment, or one invisible Unicode tag payload in a PR can silently hijack every teammate's assistant.
 
