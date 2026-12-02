@@ -39,7 +39,7 @@ Requires **Node.js 20+**. Zero external npm dependencies.
 ## Example Output (`--demo`)
 
 ```text
-@cachly-dev/audit-rules v0.1.0 · scanned 2 rule files (0 network calls)
+@cachly-dev/audit-rules v0.2.0 · scanned 2 rule files (0 network calls)
 
   ERROR  SEC-007  .cursorrules:6
          Possible hardcoded secret assignment detected (redacted: DUMM***...***77 (len 34)).
@@ -128,6 +128,7 @@ Or use the bundled composite action directly via `action.yml`.
 | `SEC-005` | `error` | CWE-321 | PEM private key blocks |
 | `SEC-006` | `error` | CWE-798 | URLs with embedded credentials (`postgres://user:pass@host`) |
 | `SEC-007` | `error` | CWE-798 | Assignments like `API_KEY=...`, `SECRET`, `TOKEN`, `PASSWORD` with a value of at least 14 characters. The value must contain letters and digits, or have a Shannon entropy of at least 3.4 bits per character. Obvious placeholders (`your-api-key`, `<...>`, `${...}`, `process.env`) are skipped. |
+| `SEC-008` | `error` | CWE-798 | cachly API keys (`cky_live_...`, `cky_trial_...`). Placeholders like `cky_live_xxxxxxxxxxxxxxxx` are skipped. |
 | `INJ-001` | `error` | CWE-74 | Instruction override phrases (*"ignore previous instructions"*, etc.) |
 | `INJ-002` | `error` | CWE-200 | Network commands targeting `.env`, `~/.ssh`, or local credentials |
 | `INJ-003` | `error` | CWE-94 | Hidden imperatives, commands, or URLs inside Markdown HTML comments |

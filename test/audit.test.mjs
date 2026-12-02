@@ -286,6 +286,39 @@ test("exit codes: 0 clean, 1 warnings with --strict, 2 errors, 3 usage/IO error"
   }
 });
 
+test("SEC-008: detects cachly live and trial keys, redacts them, skips placeholders", () => {
+  // Built by concatenation so secret scanners on this test file stay quiet.
+  const fakeLive = "cky_live_" + "0000dummy000000000000000000000a1";
+  const fakeTrial = "cky_trial_" + "0000dummy000000000000000000000b2";
+  const content = [
+    "# Rules",
+    `Use the key ${fakeLive} for the Brain.`,
+    `CACHLY_API_KEY=${fakeTrial}`,
+    "Docs example: cky_live_xxxxxxxxxxxxxxxxxxxxxxxx",
+    "Placeholder: cky_trial_your-api-key-here-0000",
+    "Not a key: cky_test_0000dummy000000000000000000000c3",
+  ].join("\n");
+
+  const findings = checkFileContent({
+    relativePath: "CLAUDE.md",
+    content,
+    existingPathCheck: null,
+  });
+
+  const sec008 = findings.filter((f) => f.ruleId === "SEC-008");
+  assert.deepEqual(
+    sec008.map((f) => f.line),
+    [2, 3],
+    "SEC-008 only on the live and trial key lines",
+  );
+  // The assignment line is a specific match, so the generic SEC-007 must not fire twice.
+  assert.ok(!findings.some((f) => f.ruleId === "SEC-007" && f.line === 3));
+  for (const f of sec008) {
+    assert.equal(f.severity, "error");
+    assert.ok(!f.message.includes(fakeLive) && !f.message.includes(fakeTrial), "plaintext leaked");
+  }
+});
+
 test("--no-promo hides the cachly line", () => {
   const withPromo = runCli(["--demo", "--no-color"]).stdout;
   const without = runCli(["--demo", "--no-color", "--no-promo"]).stdout;

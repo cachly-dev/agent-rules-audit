@@ -1,6 +1,6 @@
 {
   "name": "@cachly-dev/audit-rules",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local zero-network security & hygiene scanner for AI coding rule files (CLAUDE.md, .cursorrules, AGENTS.md, SKILL.md, copilot-instructions.md). Detects leaked secrets, prompt injections, invisible Unicode backdoors, rule bloat, and dead paths.",
   "type": "module",
   "license": "Apache-2.0",
