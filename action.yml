@@ -1,5 +1,5 @@
 name: "Audit AI Coding Rules"
-description: "Local zero-network security & hygiene scanner for CLAUDE.md, .cursorrules, AGENTS.md, SKILL.md, and Copilot instructions (with SARIF output for GitHub Code Scanning)."
+description: "Local zero-network security & hygiene scanner for CLAUDE.md, AGENTS.md, GEMINI.md, .cursorrules, SKILL.md, Copilot, Roo Code, Kiro and Junie rule files (with SARIF output for GitHub Code Scanning)."
 author: "cachly-dev"
 
 branding:

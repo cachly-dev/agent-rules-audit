@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { RULE_CATALOG, checkFileContent } from "./rules.mjs";
+import { CONFIG_FAMILIES, checkConfigFile } from "./config.mjs";
 
 const SKIP_DIRS = new Set([
   ".git",
@@ -56,6 +57,36 @@ export function classifyRuleFile(relPosixPath) {
   }
   if (baseLower === ".rules") {
     return "Zed / Generic Rules";
+  }
+  if (baseLower === "gemini.md") {
+    return "Gemini CLI";
+  }
+  if (lower === ".junie/guidelines.md") {
+    return "JetBrains Junie";
+  }
+  // Roo Code: .roo/rules/, mode-specific .roo/rules-<mode>/, and the
+  // single-file fallbacks .roorules and .roorules-<mode>.
+  if (
+    /^\.roorules(?:-[a-z0-9-]+)?$/i.test(relPosixPath) ||
+    /^\.roo\/rules(?:-[a-z0-9-]+)?\/.+\.(?:md|txt)$/i.test(relPosixPath)
+  ) {
+    return "Roo Code";
+  }
+  if (/^\.kiro\/steering\/.+\.md$/i.test(relPosixPath)) {
+    return "Kiro";
+  }
+  // Agent configuration that is executed, not just read (see src/config.mjs).
+  if (
+    baseLower === ".mcp.json" ||
+    baseLower === "claude_desktop_config.json" ||
+    /^\.(?:cursor|vscode|roo)\/mcp\.json$/i.test(relPosixPath) ||
+    /^\.kiro\/settings\/mcp\.json$/i.test(relPosixPath) ||
+    /^\.gemini\/settings\.json$/i.test(relPosixPath)
+  ) {
+    return "MCP Config";
+  }
+  if (/^\.claude\/settings(?:\.local)?\.json$/i.test(relPosixPath)) {
+    return "Claude Code Settings";
   }
   return null;
 }
@@ -152,16 +183,31 @@ export function scanTarget(targetPath, options = {}) {
   const toolFamilies = new Set();
 
   for (const fileInfo of files) {
-    if (fileInfo.family !== "Agent Skill" && fileInfo.family !== "Custom Rule") {
+    const isConfig = CONFIG_FAMILIES.has(fileInfo.family);
+    if (!isConfig && fileInfo.family !== "Agent Skill" && fileInfo.family !== "Custom Rule") {
       toolFamilies.add(fileInfo.family);
     }
 
     const content = fs.readFileSync(fileInfo.absPath, "utf8");
-    const fileFindings = checkFileContent({
+    let fileFindings = checkFileContent({
       relativePath: fileInfo.relativePath,
       content,
-      existingPathCheck: options.skipDeadRefs ? null : existingPathCheck,
+      existingPathCheck: isConfig || options.skipDeadRefs ? null : existingPathCheck,
     });
+
+    if (isConfig) {
+      // Size and length limits are about prompt context; config files are not prompts.
+      fileFindings = fileFindings.filter((f) => !f.ruleId.startsWith("HYG-"));
+      // A provider-specific SEC-* match is more precise than the generic literal-secret check.
+      const secretLines = new Set(fileFindings.filter((f) => f.ruleId.startsWith("SEC-")).map((f) => f.line));
+      const configFindings = checkConfigFile({
+        relativePath: fileInfo.relativePath,
+        content,
+        family: fileInfo.family,
+      }).filter((f) => !((f.ruleId === "MCP-001" || f.ruleId === "CFG-003") && secretLines.has(f.line)));
+      fileFindings.push(...configFindings);
+    }
+
     findings.push(...fileFindings);
   }
 
@@ -171,7 +217,7 @@ export function scanTarget(targetPath, options = {}) {
     findings.push({
       ruleId: "HYG-002",
       severity: RULE_CATALOG["HYG-002"].severity,
-      file: files[0]?.relativePath || ".",
+      file: files.find((f) => !CONFIG_FAMILIES.has(f.family))?.relativePath || ".",
       line: 1,
       message: `Found rule files for ${toolFamilies.size} different tools (${familyList}); rules can drift out of sync across teammates.`,
     });

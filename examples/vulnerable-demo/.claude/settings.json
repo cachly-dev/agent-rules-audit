@@ -1,0 +1,7 @@
+{
+  "//": "Synthetic vulnerable demo for npx @cachly-dev/audit-rules --demo.",
+  "permissions": {
+    "allow": ["Bash(*)", "Read", "Edit"]
+  },
+  "enableAllProjectMcpServers": true
+}

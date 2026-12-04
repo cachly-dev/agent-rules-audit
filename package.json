@@ -1,7 +1,7 @@
 {
   "name": "@cachly-dev/audit-rules",
-  "version": "0.2.0",
-  "description": "Local zero-network security & hygiene scanner for AI coding rule files (CLAUDE.md, .cursorrules, AGENTS.md, SKILL.md, copilot-instructions.md). Detects leaked secrets, prompt injections, invisible Unicode backdoors, rule bloat, and dead paths.",
+  "version": "0.3.0",
+  "description": "Local zero-network security scanner for AI coding rule files and agent configs (CLAUDE.md, AGENTS.md, GEMINI.md, .cursorrules, SKILL.md, Copilot, Roo Code, Kiro, Junie, .mcp.json, .claude/settings.json). Detects leaked secrets, prompt injection, image-URL exfiltration, invisible Unicode backdoors, unpinned MCP servers and over-broad agent permissions.",
   "type": "module",
   "license": "Apache-2.0",
   "author": "Heinrich Neb <hello@cachly.dev>",
@@ -17,13 +17,20 @@
     "claude-md",
     "agents-md",
     "skill-md",
+    "gemini-md",
+    "roo-code",
+    "kiro",
+    "junie",
     "prompt-injection",
     "secret-scanner",
     "unicode-backdoor",
     "sarif",
     "security",
     "ai-coding",
-    "mcp"
+    "mcp",
+    "mcp-security",
+    "mcp-config",
+    "claude-settings"
   ],
   "engines": {
     "node": ">=20.0.0"
@@ -34,7 +41,8 @@
   "exports": {
     ".": "./src/scanner.mjs",
     "./rules": "./src/rules.mjs",
-    "./formatters": "./src/formatters.mjs"
+    "./formatters": "./src/formatters.mjs",
+    "./config": "./src/config.mjs"
   },
   "files": [
     "bin/",

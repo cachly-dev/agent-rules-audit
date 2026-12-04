@@ -27,7 +27,9 @@ function readVersion() {
 function printHelp(version) {
   console.log(`@cachly-dev/audit-rules v${version}
 Local zero-network security & hygiene scanner for AI coding rule files
-(CLAUDE.md, .cursorrules, AGENTS.md, SKILL.md, copilot-instructions.md).
+(CLAUDE.md, AGENTS.md, GEMINI.md, .cursorrules, SKILL.md, copilot-instructions.md,
+Windsurf, Cline, Roo Code, Kiro, JetBrains Junie) and agent configs
+(.mcp.json, .cursor/mcp.json, .vscode/mcp.json, .claude/settings.json, ...).
 
 Usage:
   audit-rules [path] [options]

@@ -19,7 +19,7 @@ function paint(text, code, enabled) {
  */
 export function formatTerminal(report, { color = true, promo = true } = {}) {
   const lines = [];
-  const header = `${report.tool} v${report.version} · scanned ${report.summary.filesScanned} rule file${
+  const header = `${report.tool} v${report.version} · scanned ${report.summary.filesScanned} agent file${
     report.summary.filesScanned === 1 ? "" : "s"
   } (0 network calls)`;
 
@@ -29,7 +29,7 @@ export function formatTerminal(report, { color = true, promo = true } = {}) {
   if (report.summary.filesScanned === 0) {
     lines.push(
       paint(
-        "  No AI rule files found (checked CLAUDE.md, .cursorrules, AGENTS.md, SKILL.md, copilot-instructions.md, etc.).",
+        "  No AI rule files or agent configs found (checked CLAUDE.md, AGENTS.md, GEMINI.md, .cursorrules, SKILL.md, .mcp.json, .claude/settings.json, etc.).",
         ANSI.dim,
         color
       )
@@ -162,7 +162,7 @@ export function formatMarkdown(report) {
   lines.push(`### AI Rules Security Audit — \`${statusIcon}\``);
   lines.push("");
   lines.push(
-    `Scanned **${report.summary.filesScanned}** rule file(s) locally (0 network calls, ${report.summary.durationMs} ms): **${report.summary.errors} error(s)**, **${report.summary.warnings} warning(s)**.`
+    `Scanned **${report.summary.filesScanned}** agent file(s) locally (0 network calls, ${report.summary.durationMs} ms): **${report.summary.errors} error(s)**, **${report.summary.warnings} warning(s)**.`
   );
   lines.push("");
 

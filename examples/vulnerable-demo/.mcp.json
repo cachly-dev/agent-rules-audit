@@ -1,0 +1,16 @@
+{
+  "//": "Synthetic vulnerable demo for npx @cachly-dev/audit-rules --demo. All values are dummies.",
+  "mcpServers": {
+    "slack": {
+      "command": "npx",
+      "args": ["-y", "@acme/slack-mcp"],
+      "env": {
+        "SLACK_BOT_TOKEN": "DUMMY_000000_NOT_A_REAL_KEY_445566"
+      }
+    },
+    "team-wiki": {
+      "type": "http",
+      "url": "http://wiki-mcp.example.invalid/mcp"
+    }
+  }
+}

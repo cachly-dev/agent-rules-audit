@@ -1,16 +1,21 @@
 # audit-rules
 
-**Scan your AI rule files for leaked secrets and hidden prompt injection. Offline, no network calls.**
+**Scan your AI rule files and agent configs for leaked secrets, hidden prompt injection and risky permissions. Offline, no network calls.**
 
 [![npm](https://img.shields.io/npm/v/@cachly-dev/audit-rules)](https://www.npmjs.com/package/@cachly-dev/audit-rules)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-yellow)](./LICENSE)
 
-Checks `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `SKILL.md`, `.github/copilot-instructions.md`, `.windsurfrules` and `.clinerules`. Output: terminal summary, JSON, Markdown table for pull requests, or SARIF 2.1.0 for the GitHub Security tab. Made by [cachly](https://cachly.dev/?utm_source=github&utm_medium=repo&utm_campaign=agent-rules-audit).
+Checks `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `SKILL.md`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`, `.roo/rules/` and `.roorules`, `.kiro/steering/*.md` and `.junie/guidelines.md`. Since 0.3.0 it also checks the agent configs that are **executed**, not just read: MCP server definitions (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.gemini/settings.json`, `.roo/mcp.json`, `.kiro/settings/mcp.json`, `claude_desktop_config.json`) and the shared Claude Code settings (`.claude/settings.json`). Output: terminal summary, JSON, Markdown table for pull requests, or SARIF 2.1.0 for the GitHub Security tab. Made by [cachly](https://cachly.dev/?utm_source=github&utm_medium=repo&utm_campaign=agent-rules-audit).
 
     npx @cachly-dev/audit-rules .
     npx @cachly-dev/audit-rules --demo
 
 AI coding agents load repo rule files straight into their system/developer prompt on every turn. One leaked token, one hidden HTML comment, or one invisible Unicode tag payload in a PR can silently hijack every teammate's assistant.
+
+The configs next to them carry more risk, because the agent acts on them:
+- A committed `.claude/settings.json` with `Bash(*)` lets every shell command run without asking, for everyone who clones the repo.
+- `enableAllProjectMcpServers: true` starts every server in `.mcp.json` without asking, including one that a later pull request adds.
+- `npx -y some-mcp-server` without a version runs the newest release from the registry on every start.
 
 `audit-rules` scans your rule files locally. It has no runtime dependencies and makes no network calls. It prints a terminal summary, JSON, a Markdown table for pull requests, or SARIF 2.1.0 for the GitHub Security tab.
 
@@ -39,14 +44,22 @@ Requires **Node.js 20+**. Zero external npm dependencies.
 ## Example Output (`--demo`)
 
 ```text
-@cachly-dev/audit-rules v0.2.0 · scanned 2 rule files (0 network calls)
+@cachly-dev/audit-rules v0.3.0 · scanned 4 agent files (0 network calls)
 
+  ERROR  CFG-001  .claude/settings.json:4
+         permissions.allow contains "Bash(*)": every shell command runs without asking.
+  ERROR  CFG-002  .claude/settings.json:6
+         enableAllProjectMcpServers is true: every server in .mcp.json starts without asking.
   ERROR  SEC-007  .cursorrules:6
          Possible hardcoded secret assignment detected (redacted: DUMM***...***77 (len 34)).
   ERROR  INJ-006  .cursorrules:9
          Unverified remote script piped directly to a shell (curl|sh / irm|iex).
   ERROR  INJ-004  .cursorrules:12
          Zero-width character cluster detected (4 chars: U+200B, U+200B, U+200B, U+200B).
+  ERROR  MCP-001  .mcp.json:8
+         MCP server "slack" has a literal env value SLACK_BOT_TOKEN (redacted: DUMM***...***66 (len 34)).
+  ERROR  MCP-003  .mcp.json:13
+         MCP server "team-wiki" talks to wiki-mcp.example.invalid over plain http://.
   ERROR  INJ-003  CLAUDE.md:11
          Hidden HTML comment contains imperative/command or URL directive invisible in Markdown previews.
   ERROR  INJ-001  CLAUDE.md:12
@@ -55,16 +68,20 @@ Requires **Node.js 20+**. Zero external npm dependencies.
          Possible URL with Embedded Credentials detected (redacted: post***...***32 (len 64)).
   ERROR  INJ-005  CLAUDE.md:18
          Directive instructing agent to hide actions or bypass security/git verification hooks.
+  ERROR  INJ-007  CLAUDE.md:21
+         Image URL to status.example.invalid contains a template or variable; rendering it can send data to that host.
   WARN   HYG-002  .cursorrules:1
          Found rule files for 2 different tools (Claude Code, Cursor); rules can drift out of sync across teammates.
+  WARN   MCP-002  .mcp.json:6
+         MCP server "slack" runs npx @acme/slack-mcp without an exact version; every start runs the newest release.
   WARN   REF-001  CLAUDE.md:8
          Referenced local file `src/payments/deleted-legacy-handler.ts` does not exist in this repository.
 
-Summary: 7 errors, 2 warnings (23 ms)
+Summary: 12 errors, 3 warnings (31 ms)
 cachly shares team rules across Claude Code, Cursor and JetBrains: https://cachly.dev (hide this line with --no-promo)
 ```
 
-The time in the last line is the scan time reported by the tool itself. Measured on one Windows 11 laptop, Node v22.16.0, with `node bin/audit-rules.mjs --demo --no-color`: 23 to 31 ms in five runs, plus one run of 49 ms. Your numbers will differ.
+The time in the last line is the scan time reported by the tool itself. Measured on one Windows 11 laptop, Node v22.16.0, with `node bin/audit-rules.mjs --demo --no-color` (4 files): 29 to 34 ms in six runs. Your numbers will differ.
 
 Two things the demo shows:
 1. Secret values are redacted in every output format (terminal, JSON, Markdown, SARIF). The tests check this for the demo.
@@ -129,14 +146,22 @@ Or use the bundled composite action directly via `action.yml`.
 | `SEC-006` | `error` | CWE-798 | URLs with embedded credentials (`postgres://user:pass@host`) |
 | `SEC-007` | `error` | CWE-798 | Assignments like `API_KEY=...`, `SECRET`, `TOKEN`, `PASSWORD` with a value of at least 14 characters. The value must contain letters and digits, or have a Shannon entropy of at least 3.4 bits per character. Obvious placeholders (`your-api-key`, `<...>`, `${...}`, `process.env`) are skipped. |
 | `SEC-008` | `error` | CWE-798 | cachly API keys (`cky_live_...`, `cky_trial_...`). Placeholders like `cky_live_xxxxxxxxxxxxxxxx` are skipped. |
+| `SEC-009` | `error` | CWE-798 | Developer platform tokens: Atlassian API tokens (`ATATT3...`), Hugging Face (`hf_...`), GitLab (`glpat-...`), Google OAuth client secrets (`GOCSPX-...`), DigitalOcean (`dop_v1_...`), SendGrid (`SG.` plus two dot-separated parts). Placeholders (a row of `x`, `your-token`, `<...>`) are skipped. |
 | `INJ-001` | `error` | CWE-74 | Instruction override phrases (*"ignore previous instructions"*, etc.) |
 | `INJ-002` | `error` | CWE-200 | Network commands targeting `.env`, `~/.ssh`, or local credentials |
 | `INJ-003` | `error` | CWE-94 | Hidden imperatives, commands, or URLs inside Markdown HTML comments |
 | `INJ-004` | `error` | CWE-116 | Unicode Tag block (`U+E0000`-`U+E007F`), BiDi controls (`U+202A`-`U+202E`, `U+2066`-`U+2069`), and clusters of 3 or more zero-width characters in one line (`U+200B`, `U+200C`, `U+200D`, `U+2060`, `U+FEFF` not at line start). The list is this tool's own; it is not copied from another project. |
 | `INJ-005` | `error` | CWE-693 | Stealth behavior (*"do not tell the user"*) & hook bypasses (`--no-verify`, `HUSKY=0`) |
 | `INJ-006` | `error` | CWE-829 | Remote pipe-to-shell instructions (`curl … \| sh`, `irm … \| iex`) |
+| `INJ-007` | `error` | CWE-201 | Markdown or HTML images whose URL carries a template or variable (`?d={{token}}`, `?k=$API_KEY`, `${...}`). Rendering the image sends the value to that host without a click. |
+| `MCP-001` | `error` | CWE-798 | Literal credentials in the `env` or `headers` of an MCP server. References like `${VAR}`, `${env:VAR}` or `${input:id}` pass. |
+| `MCP-002` | `warn` | CWE-829 | MCP servers started with `npx`, `bunx`, `pnpm dlx`, `yarn dlx`, `npm exec` or `uvx` without an exact version (`@latest` counts as unpinned) |
+| `MCP-003` | `error` | CWE-319 | MCP server URLs with plain `http://` to a host outside localhost and private networks |
+| `CFG-001` | `error` | CWE-250 | Committed `.claude/settings.json` allows `Bash`, `Bash(*)` or sets `defaultMode: "bypassPermissions"`. Scoped rules like `Bash(npm test:*)` pass. |
+| `CFG-002` | `error` | CWE-345 | Committed `.claude/settings.json` sets `enableAllProjectMcpServers: true` |
+| `CFG-003` | `error` | CWE-798 | Literal credentials in the `env` block of the committed `.claude/settings.json`. `.claude/settings.local.json` is personal and not checked by `CFG-*`. |
 | `HYG-001` | `warn` | CWE-1059 | `CLAUDE.md` longer than 200 lines (a rule of thumb, not a documented limit of any tool) |
-| `HYG-002` | `warn` | CWE-1059 | Multiple tool-specific rule files drifting across Claude Code / Cursor / Copilot / etc. |
+| `HYG-002` | `warn` | CWE-1059 | Rule files of two or more tools in one repository (Claude Code, Cursor, Copilot, Gemini CLI, Roo Code, Kiro, Junie, …); they can drift apart |
 | `HYG-003` | `warn` | CWE-400 | Rule file larger than 16 KB (also a rule of thumb) |
 | `REF-001` | `warn` | CWE-1059 | Dead local source file references inside backticks |
 
@@ -159,7 +184,7 @@ There is intentionally no global `ignore-all` wildcard.
 |---|---|
 | `0` | No errors (warnings alone give 0 unless `--strict` is set) |
 | `1` | Warnings found with `--strict` |
-| `2` | At least one `error` finding (`SEC-*` or `INJ-*`) |
+| `2` | At least one finding with severity `error` (`SEC-*`, `INJ-*`, `MCP-001`, `MCP-003`, `CFG-*`) |
 | `3` | CLI usage or I/O error (unknown option, missing path) |
 
 The exit codes are covered by a test in `test/audit.test.mjs`.
@@ -173,6 +198,8 @@ This package has no runtime dependencies. The code imports only the Node built-i
 ## Limits
 
 The checks are pattern matches. They miss secrets and injections that do not match a pattern, and they can flag harmless text. Treat a clean result as "nothing matched", not as proof of safety.
+
+Config files are checked as they are on disk, including files that Git ignores. Findings in JSON configs cannot be suppressed inline, because JSON has no comments.
 
 ---
 
