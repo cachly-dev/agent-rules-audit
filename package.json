@@ -1,7 +1,7 @@
 {
   "name": "@cachly-dev/audit-rules",
-  "version": "0.3.0",
-  "description": "Local zero-network security scanner for AI coding rule files and agent configs (CLAUDE.md, AGENTS.md, GEMINI.md, .cursorrules, SKILL.md, Copilot, Roo Code, Kiro, Junie, .mcp.json, .claude/settings.json). Detects leaked secrets, prompt injection, image-URL exfiltration, invisible Unicode backdoors, unpinned MCP servers and over-broad agent permissions.",
+  "version": "0.3.1",
+  "description": "Zero-network security scanner for CLAUDE.md, AGENTS.md, .cursorrules, SKILL.md and .mcp.json. Catches leaked secrets, prompt injection, Unicode backdoors and unsafe MCP configs. By cachly.dev.",
   "type": "module",
   "license": "Apache-2.0",
   "author": "Heinrich Neb <hello@cachly.dev>",
