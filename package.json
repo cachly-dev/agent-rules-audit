@@ -1,6 +1,6 @@
 {
   "name": "@cachly-dev/audit-rules",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Zero-network security scanner for CLAUDE.md, AGENTS.md, .cursorrules, SKILL.md and .mcp.json. Catches leaked secrets, prompt injection, Unicode backdoors and unsafe MCP configs. By cachly.dev.",
   "type": "module",
   "license": "Apache-2.0",

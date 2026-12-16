@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { RULE_CATALOG, checkFileContent } from "./rules.mjs";
+import { RULE_CATALOG, checkFileContent, checkRuleDrift } from "./rules.mjs";
 import { CONFIG_FAMILIES, checkConfigFile } from "./config.mjs";
 import { removeSafeInvisibles } from "./fix.mjs";
 import { TGC_FAMILY, isTgcloudPath, checkTgcloudFile } from "./tgcloud.mjs";
@@ -209,6 +209,7 @@ export function scanTarget(targetPath, options = {}) {
 
   const findings = [];
   const toolFamilies = new Set();
+  const memoryFiles = []; // CLAUDE.md, AGENTS.md, CLAUDE.local.md for the drift check (HYG-004)
 
   for (const fileInfo of files) {
     if (fileInfo.family === TGC_FAMILY) {
@@ -224,6 +225,9 @@ export function scanTarget(targetPath, options = {}) {
     }
 
     const content = fs.readFileSync(fileInfo.absPath, "utf8");
+    if (/^(?:claude|agents)(?:\.local)?\.md$/i.test(path.posix.basename(fileInfo.relativePath))) {
+      memoryFiles.push({ relativePath: fileInfo.relativePath, content });
+    }
     let fileFindings = checkFileContent({
       relativePath: fileInfo.relativePath,
       content,
@@ -248,6 +252,9 @@ export function scanTarget(targetPath, options = {}) {
 
     findings.push(...fileFindings);
   }
+
+  // Repo-wide drift check between memory files in the same folder (HYG-004)
+  findings.push(...checkRuleDrift(memoryFiles));
 
   // Repo-wide rule fragmentation check (HYG-002)
   if (toolFamilies.size >= 2) {

@@ -185,6 +185,15 @@ function plainHttpHost(url) {
 // "Bash", "Bash()", "Bash(*)", "Bash(*:*)", "Bash(:*)" all mean: any command.
 const UNRESTRICTED_BASH_RE = /^Bash(?:\((?:\*|\*:\*|:\*)?\))?$/;
 
+// Destructive commands that a shared settings file should deny next to a broad allow (CFG-004).
+// A deny entry counts as a guard when its text matches. SQL has no Bash shortcut, so it gets no example.
+const DESTRUCTIVE_GUARDS = [
+  { label: "rm -rf", re: /\brm\b\s+-\w*r/i, example: "Bash(rm -rf:*)" },
+  { label: "git push --force", re: /git\s+push\b.*(?:--force\b|\s-f\b)/i, example: "Bash(git push --force:*)" },
+  { label: "git reset --hard", re: /git\s+reset\s+--hard/i, example: "Bash(git reset --hard:*)" },
+  { label: "DROP TABLE", re: /DROP\s+TABLE/i, example: null },
+];
+
 /**
  * Checks one MCP config or Claude Code settings file.
  * @returns findings in the same shape as checkFileContent()
@@ -273,6 +282,27 @@ export function checkConfigFile({ relativePath, content, family }) {
         const secret = literalSecret(key, value);
         if (!secret) continue;
         push("CFG-003", lineOf(lines, `"${key}"`), `env.${key} holds a literal secret (redacted: ${redactSecret(secret)}).`);
+      }
+    }
+  }
+
+  // Broad Bash allow without deny guards (CFG-004). Both settings.json and settings.local.json count.
+  if (family === "Claude Code Settings") {
+    const perms = data.permissions && typeof data.permissions === "object" ? data.permissions : {};
+    const allow = Array.isArray(perms.allow) ? perms.allow : [];
+    const deny = Array.isArray(perms.deny) ? perms.deny.filter((e) => typeof e === "string") : [];
+    const broadAllow = allow.some((e) => typeof e === "string" && UNRESTRICTED_BASH_RE.test(e.trim()));
+    const denyAllBash = deny.some((e) => UNRESTRICTED_BASH_RE.test(e.trim()));
+    if (broadAllow && !denyAllBash) {
+      const missing = DESTRUCTIVE_GUARDS.filter((guard) => !deny.some((e) => guard.re.test(e)));
+      if (missing.length > 0) {
+        const labels = missing.map((guard) => guard.label).join(", ");
+        const examples = missing.filter((guard) => guard.example).map((guard) => `"${guard.example}"`);
+        push(
+          "CFG-004",
+          lineOf(lines, '"allow"'),
+          `permissions.allow grants any Bash command, but deny has no guard for: ${labels}. Add to permissions.deny, e.g. [${examples.join(", ")}].`,
+        );
       }
     }
   }

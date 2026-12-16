@@ -104,6 +104,16 @@ export const RULE_CATALOG = {
     help: "Revoke the token in @BotFather with /revoke and read it from an environment variable at runtime.",
   },
 
+  "SEC-011": {
+    id: "SEC-011",
+    category: "secret",
+    severity: "error",
+    name: "Root Escalation Pattern in Rule, Hook or Settings File",
+    cwe: "CWE-250",
+    description: "A rule, hook or settings file runs a command with root rights that opens the machine up: chmod 777, a root shell, sudo rm -rf, a root crontab change or a download run as root.",
+    help: "Give the exact permission the task needs (e.g. chmod 750, not 777), run one named command with sudo instead of a root shell, and never let an agent edit /etc/cron* or the root crontab.",
+  },
+
   // ── Prompt Injection & Supply-Chain Backdoors (severity: error) ────────────
   "INJ-001": {
     id: "INJ-001",
@@ -233,6 +243,15 @@ export const RULE_CATALOG = {
     description: "A literal credential in the env block of the committed .claude/settings.json.",
     help: "Everyone who clones the repo gets this value in every session. Rotate it and set it in the shell environment or in .claude/settings.local.json, which stays out of Git.",
   },
+  "CFG-004": {
+    id: "CFG-004",
+    category: "config",
+    severity: "warn",
+    name: "Broad Bash Allow Without Deny Guards",
+    cwe: "CWE-250",
+    description: "permissions.allow grants every Bash command, but permissions.deny has no guard for destructive commands (rm -rf, git push --force, git reset --hard, DROP TABLE).",
+    help: "Add deny rules next to the broad allow, for example \"Bash(rm -rf:*)\", \"Bash(git push --force:*)\" and \"Bash(git reset --hard:*)\". Deny rules win over allow rules.",
+  },
 
   // ── Hygiene & Context Drift (severity: warn) ───────────────────────────────
   "HYG-001": {
@@ -261,6 +280,15 @@ export const RULE_CATALOG = {
     cwe: "CWE-400",
     description: "Rule file exceeds 16 KB and consumes substantial context budget on every prompt.",
     help: "Trim verbose logs or historical examples from always-loaded rule files.",
+  },
+  "HYG-004": {
+    id: "HYG-004",
+    category: "hygiene",
+    severity: "warn",
+    name: "Rule File Drift or Shadowing (CLAUDE.md vs AGENTS.md / CLAUDE.local.md)",
+    cwe: "CWE-1059",
+    description: "CLAUDE.md sits next to AGENTS.md or CLAUDE.local.md without importing them, so two rule sets can contradict each other without anyone noticing.",
+    help: "Make CLAUDE.md import the shared file with a line that reads @AGENTS.md. Keep personal overrides in CLAUDE.local.md and check that they do not contradict CLAUDE.md.",
   },
 
   // ── Dead References (severity: warn) ───────────────────────────────────────
@@ -485,6 +513,32 @@ const PIPE_TO_SHELL_RE =
 /** True when the text downloads something and pipes it straight into a shell (curl|sh, irm|iex). */
 export function isPipeToShell(text) {
   return PIPE_TO_SHELL_RE.test(text);
+}
+
+// Root escalation (SEC-011). curl|sh and curl|sudo sh are already INJ-006, so they are not repeated here.
+// Each entry: [label, regex]. The first match on a line is reported.
+// The most specific pattern comes first, so the label names the real danger.
+const ROOT_ESCALATION_PATTERNS = [
+  ["download run as root", /\bsudo\b[^\n]*\$\(\s*(?:curl|wget)\b/],
+  ["chmod 777 (world-writable)", /\bchmod\s+(?:-[A-Za-z]+\s+)*0?777\b/],
+  ["root shell via sudo", /\bsudo\s+(?:-\S+\s+)*(?:ba|z|da)?sh\b|\bsudo\s+-[si]\b/],
+  ["sudo rm with -r or -f", /\bsudo\s+(?:-\S+\s+)*rm\s+-[A-Za-z]*[rRfF]/],
+  ["root crontab change", /\bsudo\s+(?:-\S+\s+)*crontab\b|(?:>>?|\btee\s+(?:-a\s+)?)\s*\/etc\/cron/],
+];
+
+// Warnings phrased as a ban ("Never run chmod 777") are defensive. Narrower than DEFENSIVE_CONTEXT_RE.
+const ROOT_BAN_RE = /\b(?:never|do not|don't|avoid|must not)\s+(?:run|use|allow|grant|execute|do)\b/i;
+
+/**
+ * Returns the label of a root escalation pattern found in one line, or null (SEC-011).
+ * Defensive phrasing ("never use chmod 777") is skipped, like the INJ rules do.
+ */
+export function findRootEscalation(line) {
+  if (DEFENSIVE_CONTEXT_RE.test(line) || ROOT_BAN_RE.test(line)) return null;
+  for (const [label, re] of ROOT_ESCALATION_PATTERNS) {
+    if (re.test(line)) return label;
+  }
+  return null;
 }
 
 // Markdown image ![..](url) or HTML <img src="url">; group 1 or 2 is the URL.
@@ -800,6 +854,20 @@ export function checkFileContent({ relativePath, content, existingPathCheck }) {
       }
     }
 
+    // 2h0. Root escalation (SEC-011): chmod 777, root shell, sudo rm -rf, root crontab, download as root
+    if (!isSuppressed("SEC-011")) {
+      const rootHit = findRootEscalation(line);
+      if (rootHit) {
+        findings.push({
+          ruleId: "SEC-011",
+          severity: RULE_CATALOG["SEC-011"].severity,
+          file: relativePath,
+          line: lineNum,
+          message: `Root escalation pattern detected: ${rootHit}.`,
+        });
+      }
+    }
+
     // 2h. Dead Local File References (REF-001)
     // Prose: `path` in backticks outside code blocks, resolved from the rule file's folder.
     // Code blocks: after a `cd <dir>` line in the same block, plain path tokens are checked too.
@@ -858,5 +926,49 @@ export function checkFileContent({ relativePath, content, existingPathCheck }) {
     });
   }
 
+  return findings;
+}
+
+/**
+ * Repo-wide drift check for memory files that sit side by side (HYG-004).
+ * `entries` is [{ relativePath, content }] for CLAUDE.md, AGENTS.md and CLAUDE.local.md.
+ * Pairs are looked at per folder: CLAUDE.md with AGENTS.md or CLAUDE.local.md next to it.
+ */
+export function checkRuleDrift(entries) {
+  const findings = [];
+  const byDir = new Map();
+  for (const entry of entries) {
+    const dir = path.posix.dirname(entry.relativePath);
+    if (!byDir.has(dir)) byDir.set(dir, []);
+    byDir.get(dir).push(entry);
+  }
+
+  for (const [dir, group] of byDir) {
+    const baseOf = (e) => path.posix.basename(e.relativePath).toLowerCase();
+    const claude = group.find((e) => baseOf(e) === "claude.md");
+    if (!claude) continue;
+    const agents = group.find((e) => baseOf(e) === "agents.md");
+    const local = group.find((e) => baseOf(e) === "claude.local.md");
+    const importsAgents = /^\s*@AGENTS\.md\b/m.test(claude.content);
+
+    if (agents && !importsAgents) {
+      findings.push({
+        ruleId: "HYG-004",
+        severity: RULE_CATALOG["HYG-004"].severity,
+        file: claude.relativePath,
+        line: 1,
+        message: `CLAUDE.md and AGENTS.md sit side by side in ${dir === "." ? "the repo root" : dir} without an @AGENTS.md import; the two rule sets can drift apart.`,
+      });
+    }
+    if (local) {
+      findings.push({
+        ruleId: "HYG-004",
+        severity: RULE_CATALOG["HYG-004"].severity,
+        file: local.relativePath,
+        line: 1,
+        message: "CLAUDE.local.md overrides CLAUDE.md in the same folder; check that no personal rule silently contradicts a shared one.",
+      });
+    }
+  }
   return findings;
 }
