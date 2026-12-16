@@ -7,7 +7,8 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { checkFileContent, detectInvisibleUnicode } from "../src/rules.mjs";
-import { scanTarget } from "../src/scanner.mjs";
+import { scanTarget, classifyRuleFile, fixTarget } from "../src/scanner.mjs";
+import { TGC_FAMILY } from "../src/tgcloud.mjs";
 import {
   formatTerminal,
   formatJson,
@@ -722,6 +723,184 @@ test("HOOK-001 also catches process substitution, sh -c with $(curl) and PowerSh
   try {
     const hits = scanTarget(dir).findings.filter((f) => f.ruleId === "HOOK-001");
     assert.equal(hits.length, 3, JSON.stringify(hits));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── SEC-010 and Telegram Serverless (tgcloud) ──────────────────────────────
+// Dummy tokens are built by concatenation so gitleaks does not flag this file.
+const TG_BOT_BODY = "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawq"; // 35 characters, not a real bot
+const TG_BOT_TOKEN = "123456789" + ":" + TG_BOT_BODY;
+const TG_PLACEHOLDER_TOKEN = "123456789" + ":" + "YOUR_BOT_TOKEN_HERE_" + "x".repeat(15);
+
+test("SEC-010: Telegram bot tokens are found and redacted; placeholders pass", () => {
+  const real = checkFileContent({
+    relativePath: "CLAUDE.md",
+    content: `Bot: ${TG_BOT_TOKEN}\n`,
+    existingPathCheck: null,
+  });
+  const sec = real.filter((f) => f.ruleId === "SEC-010");
+  assert.equal(sec.length, 1);
+  assert.equal(sec[0].severity, "error");
+  assert.ok(!JSON.stringify(real).includes(TG_BOT_BODY), "token body must never appear in findings");
+
+  const benign = checkFileContent({
+    relativePath: "CLAUDE.md",
+    content: `Set TELEGRAM_BOT_TOKEN=${TG_PLACEHOLDER_TOKEN}\nFormat: <bot id>:<token>\n`,
+    existingPathCheck: null,
+  });
+  assert.equal(benign.filter((f) => f.ruleId === "SEC-010").length, 0);
+});
+
+test("SEC-010: a token in tgcloud.jsonc is reported once as SEC-010, not again as TGC-001", () => {
+  const dir = makeTempRepo({
+    "tgcloud.jsonc": ["{", `  "botToken": "${TG_BOT_TOKEN}"`, "}", ""].join("\n"),
+  });
+  try {
+    const { findings } = scanTarget(dir);
+    assert.equal(findings.filter((f) => f.ruleId === "SEC-010").length, 1);
+    assert.equal(findings.filter((f) => f.ruleId === "TGC-001").length, 0);
+    assert.ok(!JSON.stringify(findings).includes(TG_BOT_BODY), "token body must be redacted");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("tgcloud files are recognised by path segment; similar names are not tgcloud", () => {
+  for (const p of ["tgcloud.jsonc", "apps/bot/tgcloud.jsonc", "tgcloud/index.ts", "tgcloud/lib/kv.mjs", "bot/tgcloud/handlers/start.mts", "tgcloud/a.js"]) {
+    assert.equal(classifyRuleFile(p), TGC_FAMILY, p);
+  }
+  for (const p of ["src/index.ts", "tgcloud.json", "foo-tgcloud/x.ts", "mytgcloud/x.ts", "tgcloud-sdk/index.ts", "tgcloud/README.md"]) {
+    assert.equal(classifyRuleFile(p), null, p);
+  }
+});
+
+test("TGC-001: quoted secret keys in tgcloud files are flagged; env refs and placeholders pass", () => {
+  const value = "ab12" + "CD34ef56GH78";
+  const dir = makeTempRepo({
+    "tgcloud.jsonc": ["{", `  "botToken": "${value}"`, "}", ""].join("\n"),
+    "tgcloud/index.ts": [
+      "export const cfg = {",
+      '  "apiKey": "${TG_API_KEY}",',
+      '  "secret": "<your-secret>",',
+      "  token: process.env.TG_TOKEN,",
+      "};",
+      "",
+    ].join("\n"),
+    "tgcloud/dup.ts": `export const token = "${value}";\n`,
+  });
+  try {
+    const { findings } = scanTarget(dir);
+    const tgc = findings.filter((f) => f.ruleId === "TGC-001");
+    assert.equal(tgc.length, 1, "only the tgcloud.jsonc literal is a TGC-001 finding");
+    assert.equal(tgc[0].file, "tgcloud.jsonc");
+    assert.equal(tgc[0].line, 2);
+    assert.ok(!JSON.stringify(findings).includes(value), "value must be redacted");
+    // tgcloud/dup.ts: SEC-007 already covers this line, so no second finding.
+    assert.equal(findings.filter((f) => f.file === "tgcloud/dup.ts").length, 1);
+    assert.equal(findings.filter((f) => f.file === "tgcloud/index.ts").length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TGC-002: initData without an HMAC check is flagged; a file with createHmac or no initData is not", () => {
+  const dir = makeTempRepo({
+    "tgcloud/auth.ts": ["export async function handle(req: Request) {", "  const initData = await req.text();", "  return new Response(initData);", "}", ""].join("\n"),
+    "tgcloud/verified.ts": [
+      'import { createHmac } from "node:crypto";',
+      "export async function handle(req: Request) {",
+      "  const initData = await req.text();",
+      '  return createHmac("sha256", "key").update(initData).digest("hex");',
+      "}",
+      "",
+    ].join("\n"),
+    "tgcloud/hello.ts": 'export const hello = () => "hi";\n',
+  });
+  try {
+    const { findings } = scanTarget(dir);
+    const tgc = findings.filter((f) => f.ruleId === "TGC-002");
+    assert.equal(tgc.length, 1);
+    assert.equal(tgc[0].file, "tgcloud/auth.ts");
+    assert.equal(tgc[0].line, 2);
+    assert.equal(tgc[0].severity, "warn");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TGC-003: secrets passed to kv.set, cache.set or SQL writes are flagged; counters and hashes pass", () => {
+  const dir = makeTempRepo({
+    "tgcloud/store.ts": [
+      'await kv.set("session", { apiKey: key });', // 1: KV, flagged
+      "await cache.set(", // 2: multi-line call, flagged on line 2
+      '  "auth",',
+      "  req.headers.authorization",
+      ");",
+      'db.run("INSERT INTO sessions (token) VALUES (?)", [token]);', // 6: SQL, flagged
+      'await kv.set("tokenCount", n);', // 7: benign
+      'await kv.set("user:" + id, profile);', // 8: benign
+      'await cache.set("hashedToken", digest);', // 9: benign, hashed value
+      'await kv.set("token_count", n);', // 10: benign
+      "",
+    ].join("\n"),
+  });
+  try {
+    const { findings } = scanTarget(dir);
+    const lines = findings.filter((f) => f.ruleId === "TGC-003").map((f) => f.line).sort((a, b) => a - b);
+    assert.deepEqual(lines, [1, 2, 6]);
+    assert.ok(findings.filter((f) => f.ruleId === "TGC-003").every((f) => f.severity === "error"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("tgcloud rules stay silent in normal projects and do not add a tool family (no HYG-002)", () => {
+  const dir = makeTempRepo({
+    "src/app.ts": 'await kv.set("apiKey", apiKey);\nconst token = "ab12" + "CD34ef56GH78";\n',
+    "CLAUDE.md": "# Rules\n- Run tests before merging.\n",
+    "tgcloud/index.ts": "export default {};\n",
+  });
+  try {
+    const { findings, files } = scanTarget(dir);
+    assert.ok(!files.some((f) => f.path === "src/app.ts"), "plain code outside tgcloud/ is not scanned");
+    assert.ok(!findings.some((f) => f.ruleId === "HYG-002"), "a tgcloud folder is not a second AI tool");
+    assert.equal(findings.length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("tgcloud benign handler (emoji, env reads, template paths, over 16 KB) has 0 findings", () => {
+  const block = [
+    'import { Bot } from "grammy";',
+    "const botToken = process.env.TELEGRAM_BOT_TOKEN;",
+    "export async function handle(req: Request) {",
+    '  const res = await fetch(`https://api.example.com/v1/${"user"}`, { headers: { Authorization: process.env.API_AUTH } });',
+    '  const label = "👨‍👩‍👧 family 👨‍👩‍👧 team 👨‍👩‍👧";',
+    "  return new Response(label + (await res.text()));",
+    "}",
+    "",
+  ].join("\n");
+  const content = block.repeat(200);
+  assert.ok(Buffer.byteLength(content, "utf8") > 16 * 1024);
+  const dir = makeTempRepo({ "tgcloud/handler.ts": content });
+  try {
+    const { findings, files } = scanTarget(dir);
+    assert.equal(files[0].family, TGC_FAMILY);
+    assert.deepEqual(findings, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("--fix does not rewrite tgcloud code (zero-width characters are reported only where they are rule files)", () => {
+  const dir = makeTempRepo({ "tgcloud/index.ts": "const a = 1;​\n" });
+  try {
+    const { changes } = fixTarget(dir);
+    assert.equal(changes.length, 0);
+    assert.equal(fs.readFileSync(path.join(dir, "tgcloud", "index.ts"), "utf8"), "const a = 1;​\n");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

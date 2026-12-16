@@ -94,6 +94,15 @@ export const RULE_CATALOG = {
     description: "Atlassian, Hugging Face, GitLab, Google OAuth client secret, DigitalOcean, or SendGrid token pattern detected.",
     help: "Revoke the token at the provider and reference an environment variable name instead.",
   },
+  "SEC-010": {
+    id: "SEC-010",
+    category: "secret",
+    severity: "error",
+    name: "Telegram Bot Token",
+    cwe: "CWE-798",
+    description: "Telegram bot token (<bot id>:<35 characters>) detected.",
+    help: "Revoke the token in @BotFather with /revoke and read it from an environment variable at runtime.",
+  },
 
   // ── Prompt Injection & Supply-Chain Backdoors (severity: error) ────────────
   "INJ-001": {
@@ -264,6 +273,35 @@ export const RULE_CATALOG = {
     description: "Rule file references a local source path that does not exist in the repository.",
     help: "Update or remove stale file paths so coding agents do not waste turns searching for deleted files.",
   },
+
+  // ── Telegram Serverless (tgcloud): code under tgcloud/ and tgcloud.jsonc (src/tgcloud.mjs) ──
+  "TGC-001": {
+    id: "TGC-001",
+    category: "secret",
+    severity: "error",
+    name: "Hardcoded Secret in Telegram Serverless Config/Module",
+    cwe: "CWE-798",
+    description: "A quoted key such as \"botToken\" or \"apiKey\" holds a literal secret value in a tgcloud file.",
+    help: "tgcloud has no built-in .env store yet. Keep the value out of the file and read it from the environment at runtime.",
+  },
+  "TGC-002": {
+    id: "TGC-002",
+    category: "auth",
+    severity: "warn",
+    name: "Unverified Telegram Mini App initData in Serverless Handler",
+    cwe: "CWE-345",
+    description: "A tgcloud file reads or passes initData but has no HMAC check (crypto.subtle, createHmac, verifyTelegramInitData) in the same file.",
+    help: "Verify initData with HMAC-SHA256 using the bot token before trusting any user id in it. The check may live in another module: then confirm it there.",
+  },
+  "TGC-003": {
+    id: "TGC-003",
+    category: "secret",
+    severity: "error",
+    name: "Sensitive Key or Token Written to tgcloud KV/Cache/SQLite",
+    cwe: "CWE-312",
+    description: "A kv.set, cache.set or SQL write in tgcloud code receives an apiKey, secret, token, password or authorization value.",
+    help: "Store only a hash or an opaque session id. Never write the secret itself to KV, cache or a database table.",
+  },
 };
 
 /**
@@ -399,6 +437,17 @@ const SECRET_PATTERNS = [
     // Skip documentation placeholders (prefix plus a row of x, "your-token", "<...>").
     filter: (match) =>
       !looksLikePlaceholder(match.replace(/^(?:ATATT3|hf_|glpat-|GOCSPX-|do[por]_v1_|SG\.)/, "")),
+  },
+  {
+    ruleId: "SEC-010",
+    label: "Telegram Bot Token",
+    // Bot id (8-10 digits), colon, 35 characters from the BotFather alphabet.
+    regex: /\b[0-9]{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g,
+    // Skip placeholders such as 123456789:YOUR_BOT_TOKEN_PLACEHOLDER_... (checked on the part after the colon).
+    filter: (match) => {
+      const secretPart = match.slice(match.indexOf(":") + 1);
+      return !looksLikePlaceholder(secretPart) && !/your|placeholder|dummy/i.test(secretPart);
+    },
   },
 ];
 

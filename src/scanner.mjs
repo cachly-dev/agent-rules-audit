@@ -3,6 +3,7 @@ import path from "node:path";
 import { RULE_CATALOG, checkFileContent } from "./rules.mjs";
 import { CONFIG_FAMILIES, checkConfigFile } from "./config.mjs";
 import { removeSafeInvisibles } from "./fix.mjs";
+import { TGC_FAMILY, isTgcloudPath, checkTgcloudFile } from "./tgcloud.mjs";
 
 const SKIP_DIRS = new Set([
   ".git",
@@ -91,6 +92,10 @@ export function classifyRuleFile(relPosixPath) {
   }
   if (lower === ".agents/hooks.json") {
     return "Agent Hooks";
+  }
+  // Telegram Serverless code and config: checked by src/tgcloud.mjs, never as prompt text.
+  if (isTgcloudPath(relPosixPath)) {
+    return TGC_FAMILY;
   }
   return null;
 }
@@ -206,6 +211,13 @@ export function scanTarget(targetPath, options = {}) {
   const toolFamilies = new Set();
 
   for (const fileInfo of files) {
+    if (fileInfo.family === TGC_FAMILY) {
+      // Code, not a prompt: no prose checks, no hygiene limits, not counted as an AI tool family.
+      const tgcContent = fs.readFileSync(fileInfo.absPath, "utf8");
+      findings.push(...checkTgcloudFile({ relativePath: fileInfo.relativePath, content: tgcContent }));
+      continue;
+    }
+
     const isConfig = CONFIG_FAMILIES.has(fileInfo.family);
     if (!isConfig && fileInfo.family !== "Agent Skill" && fileInfo.family !== "Custom Rule") {
       toolFamilies.add(fileInfo.family);
@@ -294,6 +306,8 @@ export function fixTarget(targetPath, options = {}) {
   const changes = [];
 
   for (const fileInfo of files) {
+    // --fix only changes rule files. tgcloud code is reported, never rewritten.
+    if (fileInfo.family === TGC_FAMILY) continue;
     const original = fs.readFileSync(fileInfo.absPath, "utf8");
     const { content, removed } = removeSafeInvisibles(original);
     if (removed === 0) continue;

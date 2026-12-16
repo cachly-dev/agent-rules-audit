@@ -5,7 +5,7 @@
 [![npm](https://img.shields.io/npm/v/@cachly-dev/audit-rules)](https://www.npmjs.com/package/@cachly-dev/audit-rules)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-yellow)](./LICENSE)
 
-Checks `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `SKILL.md`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`, `.roo/rules/` and `.roorules`, `.kiro/steering/*.md` and `.junie/guidelines.md`. Since 0.3.0 it also checks the agent configs that are **executed**, not just read: MCP server definitions (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.gemini/settings.json`, `.roo/mcp.json`, `.kiro/settings/mcp.json`, `claude_desktop_config.json`) and the shared Claude Code settings (`.claude/settings.json`). Output: terminal summary, JSON, Markdown table for pull requests, or SARIF 2.1.0 for the GitHub Security tab. Made by [cachly](https://cachly.dev/?utm_source=github&utm_medium=repo&utm_campaign=agent-rules-audit).
+Checks `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `SKILL.md`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`, `.roo/rules/` and `.roorules`, `.kiro/steering/*.md` and `.junie/guidelines.md`. Since 0.5.0 it also checks Telegram Serverless code (`tgcloud.jsonc`, `tgcloud/**`) for bot tokens and secrets in the open. Since 0.3.0 it also checks the agent configs that are **executed**, not just read: MCP server definitions (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.gemini/settings.json`, `.roo/mcp.json`, `.kiro/settings/mcp.json`, `claude_desktop_config.json`) and the shared Claude Code settings (`.claude/settings.json`). Output: terminal summary, JSON, Markdown table for pull requests, or SARIF 2.1.0 for the GitHub Security tab. Made by [cachly](https://cachly.dev/?utm_source=github&utm_medium=repo&utm_campaign=agent-rules-audit).
 
     npx @cachly-dev/audit-rules .
     npx @cachly-dev/audit-rules --demo
@@ -147,6 +147,7 @@ Or use the bundled composite action directly via `action.yml`.
 | `SEC-007` | `error` | CWE-798 | Assignments like `API_KEY=...`, `SECRET`, `TOKEN`, `PASSWORD` with a value of at least 14 characters. The value must contain letters and digits, or have a Shannon entropy of at least 3.4 bits per character. Obvious placeholders (`your-api-key`, `<...>`, `${...}`, `process.env`) are skipped. |
 | `SEC-008` | `error` | CWE-798 | cachly API keys (`cky_live_...`, `cky_trial_...`). Placeholders like `cky_live_xxxxxxxxxxxxxxxx` are skipped. |
 | `SEC-009` | `error` | CWE-798 | Developer platform tokens: Atlassian API tokens (`ATATT3...`), Hugging Face (`hf_...`), GitLab (`glpat-...`), Google OAuth client secrets (`GOCSPX-...`), DigitalOcean (`dop_v1_...`), SendGrid (`SG.` plus two dot-separated parts). Placeholders (a row of `x`, `your-token`, `<...>`) are skipped. |
+| `SEC-010` | `error` | CWE-798 | Telegram bot tokens (`123456789:` plus 35 characters). Placeholders such as `YOUR_BOT_TOKEN_HERE` are skipped. |
 | `INJ-001` | `error` | CWE-74 | Instruction override phrases (*"ignore previous instructions"*, etc.) |
 | `INJ-002` | `error` | CWE-200 | Network commands targeting `.env`, `~/.ssh`, or local credentials |
 | `INJ-003` | `error` | CWE-94 | Hidden imperatives, commands, or URLs inside Markdown HTML comments |
@@ -165,6 +166,16 @@ Or use the bundled composite action directly via `action.yml`.
 | `HYG-002` | `warn` | CWE-1059 | Rule files of two or more tools in one repository (Claude Code, Cursor, Copilot, Gemini CLI, Roo Code, Kiro, Junie, …); they can drift apart |
 | `HYG-003` | `warn` | CWE-400 | Rule file larger than 16 KB (also a rule of thumb) |
 | `REF-001` | `warn` | CWE-1059 | Dead local source file references inside backticks |
+
+### Telegram Serverless (tgcloud)
+
+Checks `tgcloud.jsonc` and code under a `tgcloud/` folder (`.js`, `.mjs`, `.ts`, `.mts`). A folder named `tgcloud` is only recognised as a path segment, so `foo-tgcloud/` is not. These files are program code, not prompts. They get only the secret checks, the tgcloud rules below, and invisible Tag/BiDi characters. They are not counted as an AI tool family (no `HYG-002`), and `--fix` does not change them.
+
+| Rule ID | Severity | CWE | What it catches |
+|---|---|---|---|
+| `TGC-001` | `error` | CWE-798 | A quoted key that ends in `token`, `apiKey`, `secret`, `password` or `authorization` holds a literal value, such as `"botToken": "…"`. Same value gates as `SEC-007`: no placeholders, letters and digits or high entropy. tgcloud has no built-in `.env` store yet, so keep such values in the environment. |
+| `TGC-002` | `warn` | CWE-345 | A file reads or passes Mini App `initData` but has no HMAC check (`crypto.subtle`, `createHmac`, `hmac`, `verifyTelegramInitData`). The check looks at one file only. If the check lives in another module, the warning is a reminder to confirm it there. |
+| `TGC-003` | `error` | CWE-312 | A `kv.set`, `cache.set` or SQL `INSERT`/`REPLACE`/`UPDATE` in tgcloud code receives a name such as `apiKey`, `secret`, `token`, `password` or `authorization`. Names with a `hash`, `hashed`, `digest`, `masked` or `redacted` prefix, and counters such as `tokenCount`, pass. |
 
 ### Inline Suppression (for documented examples)
 
