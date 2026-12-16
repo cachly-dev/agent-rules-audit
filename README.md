@@ -159,6 +159,7 @@ Or use the bundled composite action directly via `action.yml`.
 | `MCP-003` | `error` | CWE-319 | MCP server URLs with plain `http://` to a host outside localhost and private networks |
 | `CFG-001` | `error` | CWE-250 | Committed `.claude/settings.json` allows `Bash`, `Bash(*)` or sets `defaultMode: "bypassPermissions"`. Scoped rules like `Bash(npm test:*)` pass. |
 | `CFG-002` | `error` | CWE-345 | Committed `.claude/settings.json` sets `enableAllProjectMcpServers: true` |
+| `HOOK-001` | `error` | CWE-829 | A hook command in `.claude/settings.json` or `.agents/hooks.json` downloads a script and pipes it into a shell |
 | `CFG-003` | `error` | CWE-798 | Literal credentials in the `env` block of the committed `.claude/settings.json`. `.claude/settings.local.json` is personal and not checked by `CFG-*`. |
 | `HYG-001` | `warn` | CWE-1059 | `CLAUDE.md` longer than 200 lines (a rule of thumb, not a documented limit of any tool) |
 | `HYG-002` | `warn` | CWE-1059 | Rule files of two or more tools in one repository (Claude Code, Cursor, Copilot, Gemini CLI, Roo Code, Kiro, Junie, …); they can drift apart |

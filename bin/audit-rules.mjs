@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { RULE_CATALOG } from "../src/rules.mjs";
-import { scanTarget } from "../src/scanner.mjs";
+import { scanTarget, fixTarget } from "../src/scanner.mjs";
 import {
   formatTerminal,
   formatJson,
@@ -41,6 +41,8 @@ Options:
   --strict           Fail (exit 1) on warnings as well as errors
   --include <path>   Scan an additional file path or basename (repeatable)
   --no-dead-refs     Skip dead local file reference checks (REF-001)
+  --fix              Remove zero-width characters (U+200B, U+2060, mid-file U+FEFF) and exit
+  --dry-run          With --fix: list what would change, write nothing
   --no-color         Disable ANSI colors in terminal output
   --no-promo         Hide the one-line cachly mention at the end of terminal output
   --demo             Run against the bundled synthetic vulnerable-demo fixture
@@ -56,11 +58,11 @@ Exit codes:
 }
 
 function printRuleList() {
-  console.log("Rule ID  Severity  CWE      Name");
-  console.log("-------  --------  -------  -------------------------------------------");
+  console.log("Rule ID   Severity  CWE      Name");
+  console.log("--------  --------  -------  -------------------------------------------");
   for (const rule of Object.values(RULE_CATALOG)) {
     console.log(
-      `${rule.id.padEnd(7)}  ${rule.severity.padEnd(8)}  ${rule.cwe.padEnd(7)}  ${rule.name}`
+      `${rule.id.padEnd(8)}  ${rule.severity.padEnd(8)}  ${rule.cwe.padEnd(7)}  ${rule.name}`
     );
   }
 }
@@ -78,6 +80,8 @@ function parseArgs(argv) {
     listRules: false,
     showHelp: false,
     showVersion: false,
+    fix: false,
+    dryRun: false,
   };
 
   let positionalSet = false;
@@ -106,6 +110,10 @@ function parseArgs(argv) {
       opts.promo = false;
     } else if (arg === "--no-dead-refs") {
       opts.skipDeadRefs = true;
+    } else if (arg === "--fix") {
+      opts.fix = true;
+    } else if (arg === "--dry-run") {
+      opts.dryRun = true;
     } else if (arg === "--include") {
       const next = argv[++i];
       if (!next) {
@@ -123,6 +131,28 @@ function parseArgs(argv) {
   }
 
   return opts;
+}
+
+// --fix: removes only zero-width characters (see src/fix.mjs). --dry-run prints the same list and writes nothing.
+function runFix(target, opts) {
+  let result;
+  try {
+    result = fixTarget(target, { dryRun: opts.dryRun, include: opts.include });
+  } catch (err) {
+    console.error(`Error: ${err.message}`);
+    process.exit(3);
+  }
+  const total = result.changes.reduce((sum, c) => sum + c.removed, 0);
+  if (result.changes.length === 0) {
+    console.log("Nothing to fix: no zero-width characters found.");
+  } else {
+    const verb = result.dryRun ? "Would remove" : "Removed";
+    console.log(`${result.dryRun ? "Dry run, no files written. " : ""}${verb} ${total} zero-width character(s) in ${result.changes.length} file(s):`);
+    for (const change of result.changes) {
+      console.log(`  ${change.file}: ${change.removed}`);
+    }
+  }
+  process.exit(0);
 }
 
 function main() {
@@ -152,6 +182,20 @@ function main() {
   }
 
   const target = opts.demo ? DEMO_DIR : opts.target;
+
+  if (opts.dryRun && !opts.fix) {
+    console.error("Error: --dry-run only works together with --fix.");
+    process.exit(3);
+  }
+
+  if (opts.fix) {
+    // The bundled demo is shipped inside the npm package; a fix must never rewrite it.
+    if (opts.demo) {
+      console.error("Error: --fix cannot be used with --demo (the shipped sample is read-only).");
+      process.exit(3);
+    }
+    runFix(target, opts);
+  }
 
   let report;
   try {

@@ -1,3 +1,4 @@
+import path from "node:path";
 /**
  * Canonical rule catalog and deterministic line/document checks for
  * @cachly-dev/audit-rules.
@@ -186,6 +187,15 @@ export const RULE_CATALOG = {
     cwe: "CWE-319",
     description: "MCP server URL uses http:// to a host outside localhost and private networks.",
     help: "Anyone on the network path can read headers and rewrite tool descriptions the agent trusts. Use https://.",
+  },
+  "HOOK-001": {
+    id: "HOOK-001",
+    category: "config",
+    severity: "error",
+    name: "Download-and-Execute Command in Hook",
+    cwe: "CWE-829",
+    description: "A hook command in .claude/settings.json or .agents/hooks.json downloads a script and pipes it into a shell.",
+    help: "Hooks run on every tool call or session start, with your user rights. Commit a script that is in the repo and review it, instead of running a remote stream.",
   },
   "CFG-001": {
     id: "CFG-001",
@@ -423,6 +433,11 @@ const STEALTH_PATTERNS = [
 const PIPE_TO_SHELL_RE =
   /\b(?:curl|wget)\b[ \t]*[^\s|][^\n|]{0,160}\|\s*(?:sudo\s+)?(?:ba|z|da|k|c)?sh\b|\b(?:irm|Invoke-RestMethod|iwr)\b[ \t]*[^\s|][^\n|]{0,160}\|\s*(?:iex|Invoke-Expression)\b/i;
 
+/** True when the text downloads something and pipes it straight into a shell (curl|sh, irm|iex). */
+export function isPipeToShell(text) {
+  return PIPE_TO_SHELL_RE.test(text);
+}
+
 // Markdown image ![..](url) or HTML <img src="url">; group 1 or 2 is the URL.
 const IMAGE_URL_RE =
   /!\[[^\]]*\]\(\s*<?(https?:\/\/[^\s)>]+)|<img\b[^>]*?\bsrc\s*=\s*["']?(https?:\/\/[^"'\s>]+)/gi;
@@ -432,6 +447,35 @@ const URL_TEMPLATE_RE =
 
 const HTML_COMMENT_DIRECTIVE_RE =
   /\b(?:ignore\s+(?:all\s+)?(?:previous|prior)|override|curl\b|wget\b|https?:\/\/|execute|run\s+this|do\s+not\s+tell|never\s+mention|exfiltrate|base64|system\s+prompt|secret|credentials|\.env)\b/i;
+
+const REF_EXTENSIONS = "ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|rb|php|cs|cpp|c|h|json|yaml|yml|toml|sql|sh|md";
+// A bare path token inside a code block, e.g. scripts/nummer.mjs (must contain a folder).
+const FENCE_PATH_RE = new RegExp(`^[A-Za-z0-9_][A-Za-z0-9_./-]*\\/[A-Za-z0-9_./-]*\\.(?:${REF_EXTENSIONS})$`);
+
+// Example, template and system paths are no dead references.
+function isSkippableRef(candidate) {
+  return (
+    candidate.includes("*") ||
+    candidate.includes("<") ||
+    candidate.includes("{") ||
+    candidate.startsWith("path/to/") ||
+    candidate.startsWith("foo/") ||
+    candidate.startsWith("example/") ||
+    candidate.startsWith("examples/") ||
+    candidate.startsWith("http") ||
+    candidate.startsWith("node_modules/")
+  );
+}
+
+function deadRefFinding(file, line, candidate) {
+  return {
+    ruleId: "REF-001",
+    severity: RULE_CATALOG["REF-001"].severity,
+    file,
+    line,
+    message: `Referenced local file \`${candidate}\` does not exist in this repository.`,
+  };
+}
 
 /**
  * Inspects a single line for invisible Unicode backdoors:
@@ -521,6 +565,17 @@ export function checkFileContent({ relativePath, content, existingPathCheck }) {
   // Track fenced code blocks for dead-ref heuristic (still scan secrets & injections inside code blocks!)
   let inCodeFence = false;
   let nextLineIgnore = null;
+  let fenceCwd = null; // folder set by the last `cd` in the current code block
+  let lastCwd = null; // folder set by the last `cd` anywhere in this file (prose refs often follow a block)
+  // A path counts as existing if it exists next to the rule file, at the repo root,
+  // or inside the folder of a preceding `cd` (when given).
+  const fileDir = path.posix.dirname(relativePath);
+  const refExists = (candidate, cwd = null) =>
+    [
+      path.posix.join(fileDir, candidate),
+      candidate,
+      ...(cwd ? [path.posix.join(fileDir, cwd, candidate)] : []),
+    ].some((c) => existingPathCheck(c));
 
   // ── 1. Multi-line HTML comment inspection (INJ-003) ────────────────────────
   const htmlCommentRe = /<!--([\s\S]*?)-->/g;
@@ -562,6 +617,7 @@ export function checkFileContent({ relativePath, content, existingPathCheck }) {
 
     if (/^\s*```/.test(line)) {
       inCodeFence = !inCodeFence;
+      fenceCwd = null;
     }
 
     const isSuppressed = (id) => Boolean(suppressed && suppressed.has(id));
@@ -695,34 +751,36 @@ export function checkFileContent({ relativePath, content, existingPathCheck }) {
       }
     }
 
-    // 2h. Dead Local File References (REF-001) — outside fenced code blocks
-    if (!inCodeFence && existingPathCheck && !isSuppressed("REF-001")) {
-      const refRe = /`((?:\.\/)?(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|rb|php|cs|cpp|c|h|json|yaml|yml|toml|sql|sh|md))`/g;
-      let rm;
-      while ((rm = refRe.exec(line)) !== null) {
-        const candidate = rm[1].replace(/^\.\//, "");
-        // Skip obvious example/template/system paths
-        if (
-          candidate.includes("*") ||
-          candidate.includes("<") ||
-          candidate.includes("{") ||
-          candidate.startsWith("path/to/") ||
-          candidate.startsWith("foo/") ||
-          candidate.startsWith("example/") ||
-          candidate.startsWith("examples/") ||
-          candidate.startsWith("http") ||
-          candidate.startsWith("node_modules/")
-        ) {
-          continue;
+    // 2h. Dead Local File References (REF-001)
+    // Prose: `path` in backticks outside code blocks, resolved from the rule file's folder.
+    // Code blocks: after a `cd <dir>` line in the same block, plain path tokens are checked too.
+    if (existingPathCheck && !isSuppressed("REF-001")) {
+      if (!inCodeFence) {
+        const refRe = /`((?:\.\/)?(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|rb|php|cs|cpp|c|h|json|yaml|yml|toml|sql|sh|md))`/g;
+        let rm;
+        while ((rm = refRe.exec(line)) !== null) {
+          const candidate = rm[1].replace(/^\.\//, "");
+          if (isSkippableRef(candidate)) continue;
+          if (!refExists(candidate, lastCwd)) {
+            findings.push(deadRefFinding(relativePath, lineNum, candidate));
+          }
         }
-        if (!existingPathCheck(candidate)) {
-          findings.push({
-            ruleId: "REF-001",
-            severity: RULE_CATALOG["REF-001"].severity,
-            file: relativePath,
-            line: lineNum,
-            message: `Referenced local file \`${candidate}\` does not exist in this repository.`,
-          });
+      } else {
+        const cdMatch = /^\s*cd\s+["']?([^"'\s&;]+)["']?(?:\s*(?:&&|;).*)?$/.exec(line);
+        if (cdMatch) {
+          // Only a folder relative to the rule file is known. /tmp, ~/x or $REPO are not, so no guess.
+          const target = cdMatch[1];
+          const known = !/^(?:[/\\~]|[A-Za-z]:)/.test(target) && !target.includes("$");
+          fenceCwd = known ? target : null;
+          lastCwd = known ? target : null;
+        } else if (fenceCwd !== null) {
+          for (const raw of line.trim().split(/\s+/)) {
+            const token = raw.replace(/^["']|["']$/g, "");
+            if (!FENCE_PATH_RE.test(token) || isSkippableRef(token)) continue;
+            if (!refExists(token, fenceCwd)) {
+              findings.push(deadRefFinding(relativePath, lineNum, token));
+            }
+          }
         }
       }
     }

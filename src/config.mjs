@@ -5,9 +5,28 @@
  *
  * Pure functions over file content. No network calls, no child processes.
  */
-import { RULE_CATALOG, looksLikePlaceholder, shannonEntropy, redactSecret } from "./rules.mjs";
+import { RULE_CATALOG, looksLikePlaceholder, shannonEntropy, redactSecret, isPipeToShell } from "./rules.mjs";
 
-export const CONFIG_FAMILIES = new Set(["MCP Config", "Claude Code Settings"]);
+export const CONFIG_FAMILIES = new Set(["MCP Config", "Claude Code Settings", "Agent Hooks"]);
+
+// Download-and-run forms that are not a plain pipe: process substitution, sh -c "$(curl ...)" and
+// PowerShell iex (iwr ...). Used for hooks only; the prose rule INJ-006 keeps the pipe form alone.
+const HOOK_EXEC_RES = [
+  /\b(?:ba|z|da|k)?sh\s+(?:-[a-z]+\s+)?<\(\s*(?:curl|wget)\b/i,
+  /\b(?:ba|z|da|k)?sh\s+-c\s+["']?\$\(\s*(?:curl|wget)\b/i,
+  /\b(?:iex|Invoke-Expression)\s*\(?\s*(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\b/i,
+];
+
+// Every "command" string below a hooks block, at any depth (Claude Code and Codex hook shapes).
+function collectHookCommands(node, out) {
+  if (Array.isArray(node)) {
+    for (const item of node) collectHookCommands(item, out);
+  } else if (node && typeof node === "object") {
+    if (typeof node.command === "string") out.push(node.command);
+    for (const value of Object.values(node)) collectHookCommands(value, out);
+  }
+  return out;
+}
 
 /**
  * Parses JSON that may contain // and /* *\/ comments and trailing commas
@@ -217,6 +236,19 @@ export function checkConfigFile({ relativePath, content, family }) {
         if (!host) continue;
         push("MCP-003", lineOf(lines, String(url), serverLine), `MCP server "${name}" talks to ${host} over plain http://.`);
         break;
+      }
+    }
+  }
+
+  // Hooks run shell commands on every tool call or session start. Matchers such as "*" are normal
+  // and are not flagged; only a download piped into a shell is.
+  if (family === "Claude Code Settings" || family === "Agent Hooks") {
+    for (const command of collectHookCommands(data.hooks, [])) {
+      if (isPipeToShell(command) || HOOK_EXEC_RES.some((re) => re.test(command))) {
+        // The command text is not echoed: it may carry a literal token in its URL or arguments.
+        // The search needle stops before the first quote, because JSON escapes quotes in the file.
+        const needle = command.split(/["\\]/)[0].trim().slice(0, 40) || command.slice(0, 20);
+        push("HOOK-001", lineOf(lines, needle), "A hook command downloads a remote script and runs it in a shell.");
       }
     }
   }

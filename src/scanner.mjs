@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { RULE_CATALOG, checkFileContent } from "./rules.mjs";
 import { CONFIG_FAMILIES, checkConfigFile } from "./config.mjs";
+import { removeSafeInvisibles } from "./fix.mjs";
 
 const SKIP_DIRS = new Set([
   ".git",
@@ -88,6 +89,9 @@ export function classifyRuleFile(relPosixPath) {
   if (/^\.claude\/settings(?:\.local)?\.json$/i.test(relPosixPath)) {
     return "Claude Code Settings";
   }
+  if (lower === ".agents/hooks.json") {
+    return "Agent Hooks";
+  }
   return null;
 }
 
@@ -95,11 +99,30 @@ function toPosix(p) {
   return p.split(path.sep).join("/");
 }
 
+/**
+ * A git worktree has a `.git` FILE whose gitdir points into .../worktrees/<name>, and Claude Code
+ * keeps its own worktrees in .claude/worktrees. Scanning them again would report every finding
+ * twice in a monorepo. A submodule also has a `.git` file, but its gitdir is .../modules/<name>,
+ * so submodules stay in the scan.
+ */
+function isNestedWorktree(dir, rootDir) {
+  const rel = toPosix(path.relative(rootDir, dir));
+  if (rel === ".claude/worktrees" || rel.startsWith(".claude/worktrees/")) return true;
+  try {
+    const gitFile = path.join(dir, ".git");
+    if (!fs.statSync(gitFile).isFile()) return false;
+    return /gitdir:\s*\S*[\\/]worktrees[\\/]/i.test(fs.readFileSync(gitFile, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
 function walkRuleFiles(rootDir, extraIncludes = []) {
   const found = [];
   const normalizedExtras = extraIncludes.map((item) => toPosix(item).replace(/^\.\//, ""));
 
   function visit(currentDir) {
+    if (currentDir !== rootDir && isNestedWorktree(currentDir, rootDir)) return;
     let entries;
     try {
       entries = fs.readdirSync(currentDir, { withFileTypes: true });
@@ -205,6 +228,9 @@ export function scanTarget(targetPath, options = {}) {
         content,
         family: fileInfo.family,
       }).filter((f) => !((f.ruleId === "MCP-001" || f.ruleId === "CFG-003") && secretLines.has(f.line)));
+      // A download-and-execute hook is reported once, as HOOK-001, not again as INJ-006.
+      const hookLines = new Set(configFindings.filter((f) => f.ruleId === "HOOK-001").map((f) => f.line));
+      fileFindings = fileFindings.filter((f) => !(f.ruleId === "INJ-006" && hookLines.has(f.line)));
       fileFindings.push(...configFindings);
     }
 
@@ -252,4 +278,30 @@ export function scanTarget(targetPath, options = {}) {
     findings,
     summary,
   };
+}
+
+/**
+ * Removes unambiguous zero-width characters from every rule file under targetPath.
+ * With dryRun, nothing is written; the returned changes are the same either way.
+ */
+export function fixTarget(targetPath, options = {}) {
+  const resolvedTarget = path.resolve(targetPath);
+  if (!fs.existsSync(resolvedTarget)) {
+    throw new Error(`Target path does not exist: ${targetPath}`);
+  }
+
+  const { files } = walkRuleFiles(resolvedTarget, options.include || []);
+  const changes = [];
+
+  for (const fileInfo of files) {
+    const original = fs.readFileSync(fileInfo.absPath, "utf8");
+    const { content, removed } = removeSafeInvisibles(original);
+    if (removed === 0) continue;
+    changes.push({ file: fileInfo.relativePath, removed });
+    if (!options.dryRun) {
+      fs.writeFileSync(fileInfo.absPath, content, "utf8");
+    }
+  }
+
+  return { dryRun: Boolean(options.dryRun), changes };
 }
