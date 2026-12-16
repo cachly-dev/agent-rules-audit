@@ -879,7 +879,7 @@ test("tgcloud benign handler (emoji, env reads, template paths, over 16 KB) has 
     "const botToken = process.env.TELEGRAM_BOT_TOKEN;",
     "export async function handle(req: Request) {",
     '  const res = await fetch(`https://api.example.com/v1/${"user"}`, { headers: { Authorization: process.env.API_AUTH } });',
-    '  const label = "👨‍👩‍👧 family 👨‍👩‍👧 team 👨‍👩‍👧";',
+    '  const label = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467} family \u{1F468}\u200D\u{1F469}\u200D\u{1F467} team \u{1F468}\u200D\u{1F469}\u200D\u{1F467}";',
     "  return new Response(label + (await res.text()));",
     "}",
     "",
@@ -897,11 +897,11 @@ test("tgcloud benign handler (emoji, env reads, template paths, over 16 KB) has 
 });
 
 test("--fix does not rewrite tgcloud code (zero-width characters are reported only where they are rule files)", () => {
-  const dir = makeTempRepo({ "tgcloud/index.ts": "const a = 1;​\n" });
+  const dir = makeTempRepo({ "tgcloud/index.ts": "const a = 1;\u200B\n" });
   try {
     const { changes } = fixTarget(dir);
     assert.equal(changes.length, 0);
-    assert.equal(fs.readFileSync(path.join(dir, "tgcloud", "index.ts"), "utf8"), "const a = 1;​\n");
+    assert.equal(fs.readFileSync(path.join(dir, "tgcloud", "index.ts"), "utf8"), "const a = 1;\u200B\n");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
