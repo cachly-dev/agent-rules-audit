@@ -14,6 +14,18 @@ function paint(text, code, enabled) {
   return enabled ? `${code}${text}${ANSI.reset}` : text;
 }
 
+function findingLines(finding, color) {
+  const badge =
+    finding.severity === "error"
+      ? paint("ERROR", ANSI.red, color)
+      : finding.severity === "warn"
+      ? paint("WARN ", ANSI.yellow, color)
+      : paint("INFO ", ANSI.cyan, color);
+  const ruleTag = paint(finding.ruleId, ANSI.bold, color);
+  const loc = paint(`${finding.file}:${finding.line}`, ANSI.cyan, color);
+  return [`  ${badge}  ${ruleTag}  ${loc}`, `         ${finding.message}`];
+}
+
 /**
  * Crisp, screenshot-friendly terminal output.
  */
@@ -26,7 +38,7 @@ export function formatTerminal(report, { color = true, promo = true } = {}) {
   lines.push(paint(header, ANSI.bold, color));
   lines.push("");
 
-  if (report.summary.filesScanned === 0) {
+  if (report.summary.filesScanned === 0 && report.findings.length === 0) {
     lines.push(
       paint(
         "  No AI rule files or agent configs found (checked CLAUDE.md, AGENTS.md, GEMINI.md, .cursorrules, SKILL.md, .mcp.json, .claude/settings.json, etc.).",
@@ -55,18 +67,7 @@ export function formatTerminal(report, { color = true, promo = true } = {}) {
   }
 
   for (const finding of report.findings) {
-    const badge =
-      finding.severity === "error"
-        ? paint("ERROR", ANSI.red, color)
-        : finding.severity === "warn"
-        ? paint("WARN ", ANSI.yellow, color)
-        : paint("INFO ", ANSI.cyan, color);
-
-    const ruleTag = paint(finding.ruleId, ANSI.bold, color);
-    const loc = paint(`${finding.file}:${finding.line}`, ANSI.cyan, color);
-
-    lines.push(`  ${badge}  ${ruleTag}  ${loc}`);
-    lines.push(`         ${finding.message}`);
+    lines.push(...findingLines(finding, color));
   }
 
   lines.push("");
@@ -179,5 +180,58 @@ export function formatMarkdown(report) {
     lines.push(`| \`${f.severity.toUpperCase()}\` | \`${f.ruleId}\` | \`${f.file}:${f.line}\` | ${safeMsg} |`);
   }
 
+  return lines.join("\n");
+}
+
+/**
+ * Terminal output for --ratchet: only the findings that are new since the baseline,
+ * then a plain verdict. Old findings that are gone get a word of thanks.
+ */
+export function formatRatchet(result, { report, baselinePath, color = true } = {}) {
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const lines = [];
+  lines.push(paint(`${report.tool} v${report.version} · ratchet against ${baselinePath}`, ANSI.bold, color));
+  lines.push("");
+  lines.push(
+    `  Baseline: ${plural(result.baselineTotal, "finding")}. Now: ${plural(result.currentTotal, "finding")}. New: ${result.newFindings.length}. Fixed: ${result.fixedCount}.`
+  );
+  lines.push("");
+
+  for (const finding of result.newFindings) {
+    lines.push(...findingLines(finding, color));
+  }
+  if (result.newFindings.length > 0) {
+    lines.push("");
+    lines.push(
+      paint(
+        `  FAIL  ${plural(result.newFindings.length, "new finding")} since the baseline (exit 1). Fix ${
+          result.newFindings.length === 1 ? "it" : "them"
+        }. If a finding is accepted on purpose, run audit-rules --save-baseline and review the change to the baseline file in the pull request.`,
+        ANSI.red,
+        color
+      )
+    );
+  } else {
+    lines.push(
+      paint(
+        `  PASS  No new findings. ${plural(result.unchanged, "old finding")} still in the baseline.`,
+        ANSI.green,
+        color
+      )
+    );
+  }
+
+  if (result.fixedCount > 0) {
+    const parts = result.fixed.map((e) => `${e.ruleId} in ${e.file}${e.count > 1 ? ` x${e.count}` : ""}`);
+    const shown = parts.slice(0, 5).join(", ") + (parts.length > 5 ? `, and ${parts.length - 5} more` : "");
+    lines.push("");
+    lines.push(
+      paint(
+        `  Well done: ${plural(result.fixedCount, "old finding")} cleared (${shown}). Run audit-rules --save-baseline and commit the file to lock in the lower number.`,
+        ANSI.green,
+        color
+      )
+    );
+  }
   return lines.join("\n");
 }

@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { checkFileContent, detectInvisibleUnicode, findRootEscalation, checkRuleDrift } from "../src/rules.mjs";
 import { scanTarget, classifyRuleFile, fixTarget } from "../src/scanner.mjs";
 import { TGC_FAMILY } from "../src/tgcloud.mjs";
+import { fingerprint, buildBaseline, compareToBaseline, loadBaseline } from "../src/ratchet.mjs";
 import {
   formatTerminal,
   formatJson,
@@ -245,6 +246,7 @@ test("zero-network static guarantee: source files import no networking modules",
     path.join(ROOT, "src", "scanner.mjs"),
     path.join(ROOT, "src", "formatters.mjs"),
     path.join(ROOT, "src", "config.mjs"),
+    path.join(ROOT, "src", "ratchet.mjs"),
   ];
 
   for (const file of sourceFiles) {
@@ -1065,6 +1067,358 @@ test("SEC-011: curl pipe to shell stays INJ-006 only (no double report) and hook
     assert.equal(sec[0].file, ".claude/settings.json");
     assert.ok(findings.some((f) => f.ruleId === "INJ-006" && f.file === "CLAUDE.md"), "pipe-to-shell is still INJ-006");
     assert.ok(!findings.some((f) => f.ruleId === "SEC-011" && f.file === "CLAUDE.md"), "no SEC-011 for a plain pipe");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── SYNC-001: README names a tool, its rule file is missing ──────────────────
+
+const syncAt = (dir) => scanTarget(dir).findings.filter((f) => f.ruleId === "SYNC-001");
+
+test("SYNC-001: README names Claude Code, only AGENTS.md exists -> warning with the exact message", () => {
+  const dir = makeTempRepo({
+    "README.md": "# App\n\nBuilt for teams that code with Claude Code every day.\n",
+    "AGENTS.md": "# Rules\nUse tabs.\n",
+  });
+  try {
+    const hits = syncAt(dir);
+    assert.equal(hits.length, 1, JSON.stringify(hits));
+    assert.equal(hits[0].severity, "warn");
+    assert.equal(hits[0].file, "README.md");
+    assert.equal(hits[0].line, 3);
+    assert.equal(
+      hits[0].message,
+      "README mentions Claude Code, but CLAUDE.md is missing (Claude Code does not auto-read AGENTS.md)"
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("SYNC-001: CLAUDE.md or a .claude/ folder silences the Claude Code finding", () => {
+  const readme = "Works with Claude Code.\n";
+  const withFile = makeTempRepo({ "README.md": readme, "CLAUDE.md": "# Rules\n" });
+  const withFolder = makeTempRepo({ "README.md": readme, ".claude/commands/x.md": "x\n" });
+  try {
+    assert.equal(syncAt(withFile).length, 0);
+    assert.equal(syncAt(withFolder).length, 0);
+  } finally {
+    fs.rmSync(withFile, { recursive: true, force: true });
+    fs.rmSync(withFolder, { recursive: true, force: true });
+  }
+});
+
+test("SYNC-001: Cursor needs .cursor/rules, .cursorrules or AGENTS.md; GitHub Copilot needs its file or AGENTS.md", () => {
+  const readme = "Use it in Cursor or with GitHub Copilot.\n";
+  const bare = makeTempRepo({ "README.md": readme });
+  try {
+    const messages = syncAt(bare).map((f) => f.message).sort();
+    assert.deepEqual(messages, [
+      "README mentions Cursor, but no Cursor rules exist (.cursor/rules, .cursorrules or AGENTS.md)",
+      "README mentions GitHub Copilot, but no Copilot instructions exist (.github/copilot-instructions.md or AGENTS.md)",
+    ]);
+  } finally {
+    fs.rmSync(bare, { recursive: true, force: true });
+  }
+
+  const cases = [
+    ["AGENTS.md", { "AGENTS.md": "# r\n" }, 0],
+    [".cursorrules", { ".cursorrules": "Use tabs.\n" }, 1], // Copilot still missing
+    [".cursor/rules/a.mdc", { ".cursor/rules/a.mdc": "Use tabs.\n" }, 1],
+    [".github/copilot-instructions.md", { ".github/copilot-instructions.md": "Use tabs.\n" }, 1], // Cursor still missing
+  ];
+  for (const [label, files, expectedLeft] of cases) {
+    const dir = makeTempRepo({ "README.md": readme, ...files });
+    try {
+      assert.equal(syncAt(dir).length, expectedLeft, `${label}: ${JSON.stringify(syncAt(dir))}`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("SYNC-001: no false alarm for cursor-based pagination, install commands, links, comments or a README-less folder", () => {
+  const dir = makeTempRepo({
+    "README.md": [
+      "# Pagination",
+      "We use cursor-based pagination and a database cursor.",
+      "Cursor-based pagination is the default; Cursor position is opaque.",
+      "```bash",
+      "claude mcp add demo -- npx demo   # Claude Code, Cursor, GitHub Copilot",
+      "```",
+      "<!-- Claude Code Cursor GitHub Copilot -->",
+      "[badge](https://example.test/Claude-Code/Cursor/GitHub-Copilot)",
+      "Microsoft Copilot is unrelated.",
+    ].join("\n"),
+  });
+  const noReadme = makeTempRepo({ "CLAUDE.md": "# Rules\n" });
+  try {
+    assert.equal(syncAt(dir).length, 0, JSON.stringify(syncAt(dir)));
+    assert.equal(syncAt(noReadme).length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(noReadme, { recursive: true, force: true });
+  }
+});
+
+test("SYNC-001: audit-rules-ignore on the line before a mention suppresses it; a lowercase readme.md is found", () => {
+  const ignored = makeTempRepo({
+    "README.md": "<!-- audit-rules-ignore: SYNC-001 -->\nSupports Claude Code as an install target.\n",
+  });
+  const lower = makeTempRepo({ "readme.md": "We recommend Claude Code.\n" });
+  try {
+    assert.equal(syncAt(ignored).length, 0);
+    const hits = syncAt(lower);
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].file, "readme.md");
+  } finally {
+    fs.rmSync(ignored, { recursive: true, force: true });
+    fs.rmSync(lower, { recursive: true, force: true });
+  }
+});
+
+test("SYNC-001: one ignore comment silences a tool that is named many times; without it the finding sits on the first mention", () => {
+  const onFirst = makeTempRepo({
+    "README.md": "<!-- audit-rules-ignore: SYNC-001 -->\nWorks with Claude Code.\n\nMore text.\n\nClaude Code again here.\n",
+  });
+  const onSecond = makeTempRepo({
+    "README.md": "Works with Claude Code.\n\nMore text.\n\n<!-- audit-rules-ignore: SYNC-001 -->\nClaude Code again here.\n",
+  });
+  const none = makeTempRepo({ "README.md": "Works with Claude Code.\n\nClaude Code again here.\n" });
+  try {
+    assert.equal(syncAt(onFirst).length, 0, "comment above the first mention");
+    assert.equal(syncAt(onSecond).length, 0, "comment above a later mention");
+    const hits = syncAt(none);
+    assert.equal(hits.length, 1, "still one finding per tool, not one per mention");
+    assert.equal(hits[0].line, 1);
+  } finally {
+    for (const d of [onFirst, onSecond, none]) fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("SYNC-001: the package's own README, scanned as a folder, produces no SYNC-001", () => {
+  assert.equal(syncAt(ROOT).length, 0, JSON.stringify(syncAt(ROOT)));
+});
+
+test("SYNC-001: a single-file scan never reads the README next to it", () => {
+  const dir = makeTempRepo({ "README.md": "Use Claude Code.\n", "AGENTS.md": "# r\n" });
+  try {
+    const report = scanTarget(path.join(dir, "AGENTS.md"));
+    assert.equal(report.findings.filter((f) => f.ruleId === "SYNC-001").length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("SYNC-001: a README-only repo still shows the finding in terminal output (no early 'no rule files' exit)", () => {
+  const dir = makeTempRepo({ "README.md": "Use Claude Code.\n" });
+  try {
+    const report = scanTarget(dir);
+    assert.equal(report.summary.filesScanned, 0);
+    assert.equal(report.summary.warnings, 1);
+    const text = formatTerminal(report, { color: false, promo: false });
+    assert.ok(text.includes("SYNC-001"), text);
+    assert.ok(text.includes("1 warning"), text);
+    const cli = runCliIn([dir, "--no-color"], dir);
+    assert.equal(cli.code, 0);
+    assert.ok(cli.stdout.includes("SYNC-001"));
+    assert.equal(runCliIn([dir, "--strict"], dir).code, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("SYNC-001 is in --list-rules and in the SARIF rule list", () => {
+  assert.ok(runCliIn(["--list-rules"], os.tmpdir()).stdout.includes("SYNC-001"));
+  const dir = makeTempRepo({ "README.md": "Use Claude Code.\n" });
+  try {
+    const sarif = JSON.parse(formatSarif(scanTarget(dir)));
+    assert.ok(sarif.runs[0].tool.driver.rules.some((r) => r.id === "SYNC-001"));
+    assert.equal(sarif.runs[0].results[0].ruleId, "SYNC-001");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── --save-baseline and --ratchet ────────────────────────────────────────────
+
+// Always run the CLI inside a temp folder: the default baseline file lands in the working directory.
+function runCliIn(args, cwd) {
+  const r = spawnSync(process.execPath, [BIN, ...args], { cwd, encoding: "utf8" });
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+const BASELINE = ".audit-rules-baseline.json";
+const deadRefs = (...names) => `# Rules\n${names.map((n) => `See \`src/${n}.ts\`.`).join("\n")}\n`;
+
+test("--save-baseline writes the default file, exits 0 and keeps messages, secrets and absolute paths out", () => {
+  const secret = "ghp_" + "000000DUMMY00000000000000001";
+  const dir = makeTempRepo({ "CLAUDE.md": `${deadRefs("gone")}GH=${secret}\n` });
+  try {
+    const r = runCliIn(["--save-baseline", "--no-color"], dir);
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(r.stdout.includes("Baseline saved"), r.stdout);
+    const raw = fs.readFileSync(path.join(dir, BASELINE), "utf8");
+    const baseline = JSON.parse(raw);
+    assert.equal(baseline.baselineFormat, 1);
+    assert.equal(baseline.total, 2);
+    assert.equal(baseline.errors, 1);
+    assert.equal(baseline.warnings, 1);
+    assert.ok(!raw.includes(secret) && !raw.includes("DUMMY"), "no secret fragment in the baseline");
+    assert.ok(!raw.includes("does not exist"), "no message text in the baseline");
+    assert.ok(!raw.includes(dir) && !raw.includes(os.tmpdir()), "no absolute path in the baseline");
+    // The same scan gives the same bytes (clean git diffs).
+    runCliIn(["--save-baseline"], dir);
+    assert.equal(fs.readFileSync(path.join(dir, BASELINE), "utf8"), raw);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("--ratchet: exit 0 with the baseline as is, exit 1 as soon as one NEW finding appears", () => {
+  const dir = makeTempRepo({ "CLAUDE.md": deadRefs("gone", "gone2") });
+  try {
+    assert.equal(runCliIn(["--save-baseline"], dir).code, 0);
+    const same = runCliIn(["--ratchet", "--no-color"], dir);
+    assert.equal(same.code, 0, same.stdout);
+    assert.ok(same.stdout.includes("PASS  No new findings"), same.stdout);
+
+    fs.writeFileSync(path.join(dir, "CLAUDE.md"), deadRefs("gone", "gone2", "fresh"), "utf8");
+    const worse = runCliIn(["--ratchet", "--no-color"], dir);
+    assert.equal(worse.code, 1, worse.stdout);
+    assert.ok(worse.stdout.includes("src/fresh.ts"), "the new finding is listed");
+    assert.ok(!worse.stdout.includes("src/gone.ts"), "old findings are not listed");
+    assert.ok(worse.stdout.includes("FAIL  1 new finding"), worse.stdout);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("--ratchet praises cleared old findings and still exits 0", () => {
+  const dir = makeTempRepo({ "CLAUDE.md": deadRefs("gone", "gone2", "gone3") });
+  try {
+    runCliIn(["--save-baseline"], dir);
+    fs.writeFileSync(path.join(dir, "CLAUDE.md"), deadRefs("gone"), "utf8");
+    const r = runCliIn(["--ratchet", "--no-color"], dir);
+    assert.equal(r.code, 0);
+    assert.ok(r.stdout.includes("Fixed: 2"), r.stdout);
+    assert.ok(r.stdout.includes("Well done: 2 old findings cleared"), r.stdout);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("--ratchet . keeps the dot as scan path; a .json argument or --ratchet=file is the baseline file", () => {
+  const dir = makeTempRepo({ "CLAUDE.md": deadRefs("gone") });
+  try {
+    assert.equal(runCliIn(["--save-baseline", "mine.json"], dir).code, 0);
+    assert.ok(fs.existsSync(path.join(dir, "mine.json")));
+    assert.ok(!fs.existsSync(path.join(dir, BASELINE)), "custom name must not also write the default file");
+    assert.equal(runCliIn([".", "--ratchet", "mine.json"], dir).code, 0);
+    assert.equal(runCliIn(["--ratchet=mine.json", "."], dir).code, 0);
+    // "." after --ratchet is the scan path, so the default baseline is looked up and is missing: exit 3.
+    const missing = runCliIn(["--ratchet", "."], dir);
+    assert.equal(missing.code, 3);
+    assert.ok(missing.stderr.includes(BASELINE), missing.stderr);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("--ratchet exits 3 for a missing, broken or foreign baseline; save and ratchet cannot be combined", () => {
+  const dir = makeTempRepo({ "CLAUDE.md": deadRefs("gone"), "broken.json": "{ not json", "foreign.json": '{"hello":1}' });
+  try {
+    const none = runCliIn(["--ratchet"], dir);
+    assert.equal(none.code, 3);
+    assert.ok(none.stderr.includes("--save-baseline"), none.stderr);
+    assert.equal(runCliIn(["--ratchet", "broken.json"], dir).code, 3);
+    assert.equal(runCliIn(["--ratchet", "foreign.json"], dir).code, 3);
+    assert.equal(runCliIn(["--save-baseline", "--ratchet"], dir).code, 3);
+    assert.equal(runCliIn(["--ratchet=", "."], dir).code, 3);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("--ratchet --json adds a ratchet block; --sarif and --markdown show only new findings", () => {
+  const dir = makeTempRepo({ "CLAUDE.md": deadRefs("gone") });
+  try {
+    runCliIn(["--save-baseline"], dir);
+    fs.writeFileSync(path.join(dir, "CLAUDE.md"), deadRefs("gone", "fresh"), "utf8");
+
+    const json = runCliIn(["--ratchet", "--json"], dir);
+    assert.equal(json.code, 1);
+    const report = JSON.parse(json.stdout);
+    assert.equal(report.ratchet.passed, false);
+    assert.equal(report.ratchet.new.length, 1);
+    assert.ok(report.ratchet.new[0].message.includes("src/fresh.ts"));
+    assert.equal(report.ratchet.baselineTotal, 1);
+    assert.equal(report.ratchet.currentTotal, 2);
+
+    const sarif = JSON.parse(runCliIn(["--ratchet", "--sarif"], dir).stdout);
+    assert.equal(sarif.runs[0].results.length, 1);
+    assert.ok(sarif.runs[0].results[0].message.text.includes("src/fresh.ts"));
+
+    const md = runCliIn(["--ratchet", "--markdown"], dir);
+    assert.equal(md.code, 1);
+    assert.ok(md.stdout.includes("src/fresh.ts") && !md.stdout.includes("src/gone.ts"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ratchet: fingerprints ignore line numbers and self-changing counts, but not file names or digits in paths", () => {
+  const f = (over) => ({ ruleId: "HYG-001", severity: "warn", file: "CLAUDE.md", line: 1, message: "CLAUDE.md has 218 lines (exceeds the 200-line rule of thumb).", ...over });
+  assert.equal(fingerprint(f({})), fingerprint(f({ line: 40 })), "line number is not part of it");
+  assert.equal(
+    fingerprint(f({})),
+    fingerprint(f({ message: "CLAUDE.md has 219 lines (exceeds the 200-line rule of thumb)." })),
+    "a growing line count keeps the fingerprint"
+  );
+  assert.notEqual(fingerprint(f({})), fingerprint(f({ file: "docs/CLAUDE.md" })), "another file is another finding");
+  const ref = (n) => ({ ruleId: "REF-001", severity: "warn", file: "CLAUDE.md", line: 2, message: `Referenced local file \`src/gone${n}.ts\` does not exist in this repository.` });
+  assert.notEqual(fingerprint(ref(2)), fingerprint(ref(3)), "gone2.ts and gone3.ts are two files");
+  assert.equal(fingerprint(f({})).length, 20);
+});
+
+test("ratchet: HYG-002 keeps its fingerprint when a new rule file moves the finding to another anchor file", () => {
+  const dir = makeTempRepo({ "CLAUDE.md": "# R\nUse tabs.\n", ".cursorrules": "Use tabs.\n" });
+  try {
+    assert.equal(runCliIn(["--save-baseline"], dir).code, 0);
+    // The scan walks .claude/ before .cursorrules, so the repo-wide finding now sits on the new file.
+    fs.mkdirSync(path.join(dir, ".claude", "skills", "x"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".claude", "skills", "x", "SKILL.md"), "# Skill\n", "utf8");
+    const moved = scanTarget(dir).findings.find((f) => f.ruleId === "HYG-002");
+    assert.equal(moved.file, ".claude/skills/x/SKILL.md", "the anchor really moved");
+    const r = runCliIn(["--ratchet", "--no-color"], dir);
+    assert.equal(r.code, 0, r.stdout);
+    assert.ok(r.stdout.includes("New: 0. Fixed: 0."), r.stdout);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ratchet: counts per fingerprint, so a second identical finding is new; info findings never count", () => {
+  const ref = (line) => ({ ruleId: "REF-001", severity: "warn", file: "CLAUDE.md", line, message: "Referenced local file `src/x.ts` does not exist in this repository." });
+  const report = (findings) => ({ tool: "t", version: "0", findings });
+  const baseline = buildBaseline(report([ref(2), { ...ref(3), ruleId: "X-1", severity: "info" }]));
+  assert.equal(baseline.total, 1, "info is not counted");
+  assert.equal(compareToBaseline(report([ref(9)]), baseline).passed, true, "same finding on another line is not new");
+  const twice = compareToBaseline(report([ref(2), ref(5)]), baseline);
+  assert.equal(twice.passed, false);
+  assert.equal(twice.newFindings.length, 1);
+  const gone = compareToBaseline(report([]), baseline);
+  assert.equal(gone.passed, true);
+  assert.equal(gone.fixedCount, 1);
+});
+
+test("ratchet: the demo --fix guard and the baseline reader reject a broken entry", () => {
+  const dir = makeTempRepo({ "bad.json": JSON.stringify({ baselineFormat: 1, entries: [{ fingerprint: "a", count: 0 }] }) });
+  try {
+    assert.throws(() => loadBaseline(path.join(dir, "bad.json")), /broken entry/);
+    assert.equal(runCliIn(["--demo", "--fix"], dir).code, 3);
+    assert.equal(runCliIn(["--fix", "--ratchet"], dir).code, 3);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

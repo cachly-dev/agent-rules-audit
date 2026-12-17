@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { RULE_CATALOG, checkFileContent, checkRuleDrift } from "./rules.mjs";
+import { RULE_CATALOG, checkFileContent, checkRuleDrift, checkReadmeSync } from "./rules.mjs";
 import { CONFIG_FAMILIES, checkConfigFile } from "./config.mjs";
 import { removeSafeInvisibles } from "./fix.mjs";
 import { TGC_FAMILY, isTgcloudPath, checkTgcloudFile } from "./tgcloud.mjs";
@@ -120,6 +120,40 @@ function isNestedWorktree(dir, rootDir) {
   } catch {
     return false;
   }
+}
+
+/**
+ * SYNC-001 input: finds the README in the scanned folder and says which rule files the
+ * project owns. Only a folder scan looks at a README; a single-file scan never reads
+ * the parent folder. The README name is matched without regard to case (Linux CI).
+ */
+function readmeSyncFindings(repoRoot, files) {
+  let names;
+  try {
+    names = fs.readdirSync(repoRoot);
+  } catch {
+    return [];
+  }
+  const readmeName = names.includes("README.md") ? "README.md" : names.find((n) => /^readme\.md$/i.test(n));
+  if (!readmeName) return [];
+  let content;
+  try {
+    content = fs.readFileSync(path.join(repoRoot, readmeName), "utf8");
+  } catch {
+    return [];
+  }
+  const exists = (rel) => fs.existsSync(path.join(repoRoot, rel));
+  const hasAgents = files.some((f) => path.posix.basename(f.relativePath).toLowerCase() === "agents.md");
+  const hasFamily = (family) => files.some((f) => f.family === family);
+  return checkReadmeSync({
+    readmePath: readmeName,
+    content,
+    has: {
+      claude: hasFamily("Claude Code") || exists(".claude"),
+      cursor: hasFamily("Cursor") || hasAgents || exists(".cursor/rules"),
+      copilot: hasFamily("GitHub Copilot") || hasAgents,
+    },
+  });
 }
 
 function walkRuleFiles(rootDir, extraIncludes = []) {
@@ -255,6 +289,11 @@ export function scanTarget(targetPath, options = {}) {
 
   // Repo-wide drift check between memory files in the same folder (HYG-004)
   findings.push(...checkRuleDrift(memoryFiles));
+
+  // README names a tool whose rule file is missing (SYNC-001); folder scans only
+  if (fs.statSync(resolvedTarget).isDirectory()) {
+    findings.push(...readmeSyncFindings(repoRoot, files));
+  }
 
   // Repo-wide rule fragmentation check (HYG-002)
   if (toolFamilies.size >= 2) {

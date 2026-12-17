@@ -302,6 +302,17 @@ export const RULE_CATALOG = {
     help: "Update or remove stale file paths so coding agents do not waste turns searching for deleted files.",
   },
 
+  // ── README vs. rule files (severity: warn) ─────────────────────────────────
+  "SYNC-001": {
+    id: "SYNC-001",
+    category: "sync",
+    severity: "warn",
+    name: "README Names an AI Tool Without Its Rule File",
+    cwe: "CWE-1059",
+    description: "README.md names Claude Code, Cursor or GitHub Copilot, but the repository has no rule file that tool reads (CLAUDE.md or .claude/, .cursor/rules or .cursorrules or AGENTS.md, .github/copilot-instructions.md or AGENTS.md). The tool then works without any of the team's rules. Claude Code does not read AGENTS.md on its own.",
+    help: "Add the file the README promises (for Claude Code a CLAUDE.md that can import the shared rules with a line that reads @AGENTS.md), or remove the claim from the README. Suppress it with an audit-rules-ignore: SYNC-001 comment on the line before a mention; that silences the tools named on that line for the whole README.",
+  },
+
   // ── Telegram Serverless (tgcloud): code under tgcloud/ and tgcloud.jsonc (src/tgcloud.mjs) ──
   "TGC-001": {
     id: "TGC-001",
@@ -649,7 +660,7 @@ export function detectInvisibleUnicode(line) {
  * Returns a Set of rule IDs suppressed for the immediately following line.
  */
 export function parseInlineIgnore(line) {
-  const match = line.match(/audit-rules-ignore\s*:\s*([A-Z]{3}-\d{3}(?:\s*,\s*[A-Z]{3}-\d{3})*)/i);
+  const match = line.match(/audit-rules-ignore\s*:\s*([A-Z]{3,4}-\d{3}(?:\s*,\s*[A-Z]{3,4}-\d{3})*)/i);
   if (!match) return null;
   const ids = match[1]
     .split(",")
@@ -969,6 +980,91 @@ export function checkRuleDrift(entries) {
         message: "CLAUDE.local.md overrides CLAUDE.md in the same folder; check that no personal rule silently contradicts a shared one.",
       });
     }
+  }
+  return findings;
+}
+
+// ── SYNC-001: README names an AI tool, but its rule file is missing ──────────
+
+// Mentions are matched case-sensitively as proper names. "Cursor" is also a common
+// word (database cursor, cursor-based pagination), so a few follow-up words are excluded.
+const README_TOOLS = [
+  {
+    key: "claude",
+    name: "Claude Code",
+    re: /\bClaude Code\b/,
+    message: "README mentions Claude Code, but CLAUDE.md is missing (Claude Code does not auto-read AGENTS.md)",
+  },
+  {
+    key: "cursor",
+    name: "Cursor",
+    re: /\bCursor\b(?![-\s]*(?:based|pagination|position|movement|style|object|shape|query|queries|key|token|row|set|offset|API)\b)/,
+    message: "README mentions Cursor, but no Cursor rules exist (.cursor/rules, .cursorrules or AGENTS.md)",
+  },
+  {
+    key: "copilot",
+    name: "GitHub Copilot",
+    re: /\bGitHub Copilot\b|(?<!Microsoft (?:365 )?)\bCopilot\b/,
+    message: "README mentions GitHub Copilot, but no Copilot instructions exist (.github/copilot-instructions.md or AGENTS.md)",
+  },
+];
+
+/**
+ * Returns the README lines a tool name can be matched on: prose only. Fenced code blocks,
+ * HTML comments, bare URLs and link targets are blanked out, so install commands and badge
+ * URLs do not count as a claim about the project's own AI setup. Line numbers stay intact.
+ */
+function readmeProseLines(content) {
+  const blankComments = content.replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\r\n]/g, " "));
+  const lines = blankComments.split(/\r?\n/);
+  const original = content.split(/\r?\n/);
+  let fence = null;
+  return lines.map((line, i) => {
+    const marker = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (marker) {
+      if (!fence) fence = marker[1][0];
+      else if (marker[1][0] === fence) fence = null;
+      return { text: "", original: original[i] };
+    }
+    if (fence) return { text: "", original: original[i] };
+    const text = line.replace(/\]\([^)]*\)/g, "]").replace(/https?:\/\/\S+/g, " ");
+    return { text, original: original[i] };
+  });
+}
+
+/**
+ * SYNC-001. `has` says which rule files the project owns:
+ *   claude  CLAUDE.md anywhere in the scan, or a .claude/ folder in the project root
+ *   cursor  a Cursor rule file, .cursor/rules, or any AGENTS.md
+ *   copilot a Copilot instructions file, or any AGENTS.md
+ * One finding per missing tool, on the first README line that names it. An
+ * audit-rules-ignore: SYNC-001 comment on the line before ANY mention of a tool silences that
+ * tool for the whole README (the finding exists once per tool, so it is switched off once).
+ */
+export function checkReadmeSync({ readmePath, content, has }) {
+  const findings = [];
+  const rows = readmeProseLines(content);
+  for (const tool of README_TOOLS) {
+    if (has[tool.key]) continue;
+    let first = -1;
+    let ignored = false;
+    for (let i = 0; i < rows.length; i++) {
+      if (!tool.re.test(rows[i].text)) continue;
+      if (first === -1) first = i;
+      const ignore = i > 0 ? parseInlineIgnore(rows[i - 1].original) : null;
+      if (ignore && ignore.has("SYNC-001")) {
+        ignored = true;
+        break;
+      }
+    }
+    if (first === -1 || ignored) continue;
+    findings.push({
+      ruleId: "SYNC-001",
+      severity: RULE_CATALOG["SYNC-001"].severity,
+      file: readmePath,
+      line: first + 1,
+      message: tool.message,
+    });
   }
   return findings;
 }

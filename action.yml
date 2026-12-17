@@ -23,6 +23,14 @@ inputs:
     description: "Optional extra file path or basename to scan"
     required: false
     default: ""
+  ratchet:
+    description: "Set to true to fail only on findings that are not in the baseline file (see --ratchet)"
+    required: false
+    default: "false"
+  baseline-file:
+    description: "Baseline file for ratchet (created with --save-baseline)"
+    required: false
+    default: ".audit-rules-baseline.json"
 
 runs:
   using: "composite"
@@ -34,6 +42,8 @@ runs:
         INPUT_STRICT: ${{ inputs.strict }}
         INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
         INPUT_INCLUDE: ${{ inputs.include }}
+        INPUT_RATCHET: ${{ inputs.ratchet }}
+        INPUT_BASELINE_FILE: ${{ inputs.baseline-file }}
       run: |
         ARGS=("$INPUT_PATH")
         if [ "$INPUT_STRICT" = "true" ]; then
@@ -41,6 +51,9 @@ runs:
         fi
         if [ -n "$INPUT_INCLUDE" ]; then
           ARGS+=("--include" "$INPUT_INCLUDE")
+        fi
+        if [ "$INPUT_RATCHET" = "true" ]; then
+          ARGS+=("--ratchet=$INPUT_BASELINE_FILE")
         fi
 
         if [ -n "$INPUT_SARIF_FILE" ]; then
